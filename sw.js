@@ -1,6 +1,6 @@
 // Cache hors-ligne. Change VERSION à chaque mise à jour du code pour forcer le rafraîchissement.
-const VERSION = "v1";
-const FILES = ["./", "./index.html", "./app.js", "./foods.js", "./manifest.webmanifest",
+const VERSION = "v2";
+const FILES = ["./", "./index.html", "./app.js", "./foods.js", "./ai.js", "./manifest.webmanifest",
   "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
@@ -13,6 +13,8 @@ self.addEventListener("activate", (e) => {
 // réseau d'abord (pour avoir les mises à jour), cache si hors-ligne
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
+  // les appels à l'IA (api.groq.com) et toute autre origine passent directement, sans cache
+  if (new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
     fetch(e.request)
       .then((r) => { const copy = r.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)); return r; })

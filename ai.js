@@ -1,0 +1,715 @@
+"use strict";
+
+/* ============================================================
+   ai.js — « Plat en photo » : reconnaissance d'un repas via Groq
+   (API compatible OpenAI, appelée directement depuis le téléphone
+   avec la clé de l'utilisateur). Expose window.AI (cf. CONTRAT.md).
+   ============================================================ */
+(function () {
+  const STORE = "suivi-calories-ai"; // réglages séparés des données (jamais exportés)
+  const API = "https://api.groq.com/openai/v1";
+  const DEFAULT_MODEL = "qwen/qwen3.8-27b"; // seul modèle Groq avec vision (déc. 2026)
+  // délais : 60 s par analyse, 15 s pour le test de clé (dans CFG pour les tests)
+  const MAX_SIDE = 1280; // côté max de la photo envoyée (px) — Groq compte 2 048 tokens par image
+  const JPEG_Q = 0.82;
+  const MAX_ITEMS = 8;
+  // réglages d'appel (modifiables pour les tests via AI._t.CFG)
+  // effort "none" : ~1,5 s et ~270 tokens de sortie par photo. L'offre gratuite Groq limite la SORTIE à
+  // 1 000 tokens/minute (OTPM) : avec "low" (~1 000 tokens dont ~700 de réflexion) une 2e analyse dans la
+  // minute serait refusée. Le champ "analyse" du JSON sert de courte réflexion à la place.
+  const CFG = { effort: "none", maxTokensNone: 640, maxTokens: 2500, retryWaitMax: 25, timeoutMs: 60000, testTimeoutMs: 15000 };
+
+  /* ---------- petits utilitaires ---------- */
+  const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const isObj = (o) => !!o && typeof o === "object" && !Array.isArray(o);
+  const normTxt = (s) => String(s).toLowerCase().replace(/œ/g, "oe").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+  function clip(s, n) {
+    s = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+    return s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s;
+  }
+  function toNum(v) {
+    if (typeof v === "number") return v;
+    const m = String(v == null ? "" : v).replace(/\s/g, "").replace(",", ".").match(/-?\d+(\.\d+)?/);
+    return m ? parseFloat(m[0]) : NaN;
+  }
+  // erreur « utilisateur » : message français prêt à afficher
+  function fail(msg, extra) {
+    const e = new Error(msg);
+    e.isAI = true;
+    if (extra) Object.assign(e, extra);
+    return e;
+  }
+  function abortError() {
+    const e = new Error("Analyse annulée.");
+    e.name = "AbortError";
+    return e;
+  }
+  function sleep(ms, signal) {
+    return new Promise((ok, ko) => {
+      if (signal && signal.aborted) return ko(abortError());
+      const t = setTimeout(() => { if (signal) signal.removeEventListener("abort", stop); ok(); }, ms);
+      function stop() { clearTimeout(t); ko(abortError()); }
+      if (signal) signal.addEventListener("abort", stop, { once: true });
+    });
+  }
+
+  /* ---------- réglages ---------- */
+  function readStore() {
+    try {
+      const o = JSON.parse(localStorage.getItem(STORE));
+      return isObj(o) ? o : {};
+    } catch (e) { return {}; }
+  }
+  // tolère un copier-coller approximatif : espaces, retours à la ligne, guillemets, « Bearer »
+  const cleanKey = (k) => String(k == null ? "" : k).replace(/^\s*bearer\s+/i, "").replace(/["'«»\s]/g, "");
+  const cleanModel = (m) => String(m == null ? "" : m).trim();
+  const isDemoKey = (k) => k.toLowerCase() === "demo";
+
+  function getSettings() {
+    const o = readStore();
+    return { key: cleanKey(o.key), model: cleanModel(o.model) || DEFAULT_MODEL };
+  }
+  // model vide/absent => modèle par défaut ; key absente => clé actuelle conservée
+  function setSettings(s) {
+    s = isObj(s) ? s : {};
+    const key = s.key === undefined ? cleanKey(readStore().key) : cleanKey(s.key);
+    let model = cleanModel(s.model);
+    if (model === DEFAULT_MODEL) model = ""; // suit le défaut s'il change un jour
+    try { localStorage.setItem(STORE, JSON.stringify({ key, model })); } catch (e) {}
+    return getSettings();
+  }
+  const hasKey = () => !!getSettings().key;
+  const isDemo = () => isDemoKey(getSettings().key);
+
+  const NO_KEY = "Aucune clé API Groq enregistrée. Ajoute-la dans Profil → IA photo (clé gratuite sur console.groq.com/keys).";
+
+  /* ---------- délai + annulation ---------- */
+  // combine le signal de l'appelant et un délai maximal
+  function deadline(outer, ms) {
+    const ctl = new AbortController();
+    let timedOut = false;
+    const t0 = Date.now();
+    const onAbort = () => ctl.abort();
+    if (outer) {
+      if (outer.aborted) ctl.abort();
+      else outer.addEventListener("abort", onAbort, { once: true });
+    }
+    const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, ms);
+    return {
+      signal: ctl.signal,
+      left: () => ms - (Date.now() - t0),
+      error(e) {
+        if (outer && outer.aborted) return abortError();
+        if (e && e.isAI) return e;
+        if (timedOut) return fail(`Groq n'a pas répondu à temps (plus de ${Math.round(ms / 1000)} s). Réessaie, idéalement avec une meilleure connexion.`, { code: "timeout" });
+        if (e && e.name === "AbortError") return abortError();
+        return fail("Erreur inattendue pendant l'analyse" + (e && e.message ? " : " + e.message : "."), { code: "unexpected" });
+      },
+      done() {
+        clearTimeout(timer);
+        if (outer) outer.removeEventListener("abort", onAbort);
+      },
+    };
+  }
+  // fetch avec traduction des erreurs réseau -> { status, ok, text }
+  function netError(e) {
+    if (e && e.name === "AbortError") return e;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return fail("Pas de connexion internet. Vérifie le réseau puis réessaie.", { code: "offline" });
+    return fail("Impossible de joindre Groq (problème de réseau). Vérifie ta connexion puis réessaie.", { code: "network" });
+  }
+  async function net(url, init) {
+    try {
+      const res = await fetch(url, init);
+      return { status: res.status, ok: res.ok, text: await res.text() };
+    } catch (e) {
+      throw netError(e);
+    }
+  }
+
+  /* ---------- erreurs de l'API Groq ---------- */
+  // « Please try again in 1m2.5s » -> secondes
+  function retryAfter(msg) {
+    const m = /try again in\s+([\dhms.]+)/i.exec(msg);
+    if (!m) return null;
+    let s = 0, found = false;
+    m[1].replace(/(\d+(?:\.\d+)?)(ms|h|m|s)/g, (_, v, u) => {
+      found = true;
+      s += parseFloat(v) * (u === "h" ? 3600 : u === "m" ? 60 : u === "ms" ? 0.001 : 1);
+    });
+    return found ? s : null;
+  }
+  const fmtWait = (s) => (s <= 90 ? `${Math.max(1, Math.ceil(s))} s` : `${Math.ceil(s / 60)} min`);
+
+  // -> { error, wait, daily, param, failed }
+  function apiError(status, text, model) {
+    let j = null;
+    try { j = JSON.parse(text); } catch (e) {}
+    const er = isObj(j) ? (isObj(j.error) ? j.error : j) : {};
+    const raw = String(er.message || (typeof j?.error === "string" ? j.error : "") || text || "").slice(0, 400);
+    const code = String(er.code || er.type || "");
+    const low = raw.toLowerCase();
+    const info = { wait: retryAfter(raw), daily: /per day|\(tpd\)|\(rpd\)|daily/i.test(raw), param: null, failed: er.failed_generation || null };
+    const E = (msg, c) => fail(msg, { status, code: c || code, detail: raw });
+
+    if (status === 401 || code === "invalid_api_key")
+      info.error = E("Clé API Groq refusée. Vérifie-la dans Profil (elle commence par « gsk_ ») ou crée-en une nouvelle sur console.groq.com/keys.", "invalid_key");
+    else if (status === 403)
+      info.error = E("Groq refuse l'accès avec cette clé (compte restreint ou désactivé). Vérifie ton compte sur console.groq.com.", "forbidden");
+    else if (status === 404 || code === "model_not_found" || /model.*(does not exist|not found|decommissioned)/i.test(raw))
+      info.error = E(`Le modèle « ${model} » n'existe pas ou n'est pas accessible avec ta clé. Laisse le champ « modèle » vide pour utiliser ${DEFAULT_MODEL}.`, "model_not_found");
+    else if (status === 402 || /insufficient|billing|credit|balance/i.test(code))
+      info.error = E("Crédit Groq épuisé ou paiement requis. Vérifie ton compte sur console.groq.com/settings/billing.", "quota");
+    else if (status === 429 || code === "rate_limit_exceeded") {
+      if (info.daily) info.error = E("Limite quotidienne gratuite de Groq atteinte. Réessaie demain (ou passe à l'offre payante sur console.groq.com).", "quota_day");
+      else info.error = E(`Trop de demandes envoyées à Groq en peu de temps (limite de l'offre gratuite). Patiente ${info.wait ? fmtWait(info.wait) : "une minute"} puis réessaie.`, "rate_limit");
+    } else if (status === 413) {
+      if (/token|tpm|rate/i.test(raw)) info.error = E("Demande trop grosse pour la limite par minute de l'offre gratuite Groq. Patiente une minute puis réessaie.", "rate_limit");
+      else info.error = E("Photo trop lourde pour Groq. Réessaie avec une autre photo.", "too_large");
+    } else if (status === 498 || status >= 500)
+      info.error = E("Groq est momentanément surchargé ou indisponible. Réessaie dans un instant.", "server");
+    else if (code === "json_validate_failed")
+      info.error = E("Réponse de l'IA illisible. Réessaie.", "bad_response");
+    else if (status === 400 && (info.param = paramOf(raw)))
+      info.error = E(`Groq a refusé un réglage de la demande (${clip(raw, 140)}).`, "bad_param");
+    // modèle texte seul à qui on envoie une photo (Groq répond « messages[0].content must be a string »)
+    else if (/content must be a string/i.test(raw) || (/image|vision|multimodal/i.test(raw) && /(not support|unsupported|does not accept|only text|text-only)/i.test(raw)))
+      info.error = E(`Le modèle « ${model} » ne sait pas lire les photos. Laisse le champ « modèle » vide pour utiliser ${DEFAULT_MODEL}.`, "no_vision");
+    else if (/image/i.test(low) && /(size|large|resolution|pixel|decode|invalid|format|corrupt)/i.test(low))
+      info.error = E("Groq n'a pas pu lire cette photo. Réessaie avec une autre photo (JPEG ou PNG).", "bad_image");
+    else
+      info.error = E("Groq a refusé la demande" + (raw ? ` (${clip(raw, 140)})` : ` (erreur ${status})`) + ".", "api_" + status);
+    return info;
+  }
+  // paramètre optionnel refusé par le modèle -> on pourra s'en passer
+  function paramOf(raw) {
+    if (/reasoning/i.test(raw)) return "reasoning";
+    if (/json_schema|schema|strict/i.test(raw)) return "schema";
+    if (/response_format|json/i.test(raw)) return "json";
+    if (/temperature|max_completion_tokens|max_tokens/i.test(raw)) return "sampling";
+    return null;
+  }
+
+  /* ---------- appel du modèle ---------- */
+  const SCHEMA = {
+    type: "object",
+    properties: {
+      analyse: { type: "string" },
+      food: { type: "boolean" },
+      name: { type: "string" },
+      items: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { n: { type: "string" }, g: { type: "number" }, k100: { type: "number" } },
+          required: ["n", "g", "k100"],
+          additionalProperties: false,
+        },
+      },
+      confidence: { type: "string", enum: ["haute", "moyenne", "basse"] },
+      note: { type: "string" },
+    },
+    required: ["analyse", "food", "name", "items", "confidence", "note"],
+    additionalProperties: false,
+  };
+
+  // paramètres de raisonnement selon la famille de modèle (Groq)
+  function reasoningParams(model, effort) {
+    if (/qwen3/i.test(model)) return { reasoning_effort: effort, reasoning_format: "hidden" };
+    if (/gpt-oss/i.test(model)) return { reasoning_effort: "low", include_reasoning: false };
+    return {};
+  }
+
+  function buildBody(model, content, f) {
+    const b = { model, messages: [{ role: "user", content }] };
+    if (f.sampling) {
+      // sans réflexion : réponse courte et stable ; avec : 0,6 (Groq déconseille < 0,5 en mode réflexion)
+      b.temperature = f.effort === "none" ? 0.3 : 0.6;
+      // Groq réserve ~max_completion_tokens sur la limite de sortie par minute (1 000 en gratuit) :
+      // 640 laisse passer 2 analyses d'affilée (sortie réelle : 190–300 tokens)
+      b.max_completion_tokens = f.effort === "none" ? CFG.maxTokensNone : CFG.maxTokens;
+    }
+    if (f.json) b.response_format = f.schema ? { type: "json_schema", json_schema: { name: "repas", strict: true, schema: SCHEMA } } : { type: "json_object" };
+    if (f.reasoning) Object.assign(b, reasoningParams(model, f.effort));
+    return b;
+  }
+
+  // envoie la requête ; se rabat sur des paramètres plus simples si le modèle en refuse un,
+  // attend puis réessaie après une limite de débit courte (≤ 25 s au total) ou une panne passagère
+  async function complete(st, content, dl) {
+    const f = { json: true, schema: true, reasoning: true, sampling: true, effort: CFG.effort };
+    let waitedMs = 0, rateRetries = 0, serverRetries = 0, failedTries = 0;
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      const res = await net(API + "/chat/completions", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + st.key, "Content-Type": "application/json" },
+        body: JSON.stringify(buildBody(st.model, content, f)),
+        signal: dl.signal,
+      });
+      const text = res.text;
+      if (res.ok) {
+        let j = null;
+        try { j = JSON.parse(text); } catch (e) {}
+        const ch = j && j.choices && j.choices[0];
+        const out = ch && ch.message && typeof ch.message.content === "string" ? ch.message.content : "";
+        const json = extractJson(out);
+        if (!json) {
+          // réflexion trop longue : on redemande sans réflexion (rapide) s'il reste du temps
+          if (ch && ch.finish_reason === "length" && f.effort !== "none" && dl.left() > 15000) { f.effort = "none"; continue; }
+          if (ch && ch.finish_reason === "length") throw fail("Réponse de l'IA incomplète (trop longue). Réessaie.", { code: "bad_response" });
+          throw fail("Réponse de l'IA illisible. Réessaie.", { code: "bad_response", detail: clip(out, 200) });
+        }
+        return { json, usage: (j && j.usage) || null };
+      }
+      const info = apiError(res.status, text, st.model);
+      // sortie JSON refusée par Groq : on tente de lire ce que le modèle a produit
+      if (info.failed) {
+        const json = extractJson(info.failed);
+        if (json) return { json, usage: null };
+        if (++failedTries <= 1) { f.schema = false; continue; }
+      }
+      // paramètre non pris en charge par ce modèle -> version plus simple de la requête
+      if (info.param && f[info.param]) {
+        f[info.param] = false;
+        if (info.param === "json") f.schema = false;
+        continue;
+      }
+      // limite par minute courte (2 attentes max) ou panne passagère (1 nouvelle tentative)
+      const rate = res.status === 429 && !info.daily && info.wait != null && rateRetries < 2;
+      const server = (res.status === 498 || res.status >= 500) && serverRetries < 1;
+      const ms = rate ? info.wait * 1000 + 500 : 2000;
+      if ((rate || server) && waitedMs + ms <= CFG.retryWaitMax * 1000 && dl.left() > ms + 15000) {
+        if (rate) rateRetries++; else serverRetries++;
+        waitedMs += ms;
+        await sleep(ms, dl.signal);
+        continue;
+      }
+      throw info.error;
+    }
+    throw fail("Groq a refusé la demande. Réessaie plus tard.", { code: "api" });
+  }
+
+  /* ---------- lecture robuste du JSON renvoyé ---------- */
+  function tryParse(t) {
+    try { return JSON.parse(t); } catch (e) {}
+    try {
+      // réparations courantes : virgules finales, virgule décimale
+      return JSON.parse(t.replace(/,(\s*[}\]])/g, "$1").replace(/(\d),(\d)/g, "$1.$2"));
+    } catch (e) { return null; }
+  }
+  function extractJson(s) {
+    s = String(s == null ? "" : s).replace(/<think>[\s\S]*?(<\/think>|$)/gi, "").replace(/```(?:json)?/gi, "");
+    let from = 0;
+    for (let tries = 0; tries < 20; tries++) {
+      const start = s.indexOf("{", from);
+      if (start < 0) return null;
+      let depth = 0, inStr = false, esc = false, end = -1;
+      for (let i = start; i < s.length && end < 0; i++) {
+        const c = s[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (c === "\\") esc = true;
+          else if (c === '"') inStr = false;
+        } else if (c === '"') inStr = true;
+        else if (c === "{") depth++;
+        else if (c === "}" && --depth === 0) end = i;
+      }
+      const o = end > 0 ? tryParse(s.slice(start, end + 1)) : null;
+      if (isObj(o)) return o;
+      from = start + 1;
+    }
+    return null;
+  }
+
+  /* ---------- validation / nettoyage du résultat ---------- */
+  const CONF = { haute: "haute", elevee: "haute", forte: "haute", high: "haute", moyenne: "moyenne", moyen: "moyenne", medium: "moyenne", basse: "basse", faible: "basse", low: "basse" };
+  function confOf(v) {
+    if (typeof v === "number" && Number.isFinite(v)) {
+      const x = v > 1 ? v / 100 : v;
+      return x >= 0.75 ? "haute" : x >= 0.45 ? "moyenne" : "basse";
+    }
+    return CONF[normTxt(v == null ? "" : v)] || "moyenne";
+  }
+  const pick = (o, keys) => { for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k]; return undefined; };
+
+  function sanitize(o, kind) {
+    if (!isObj(o)) throw fail("Réponse de l'IA illisible. Réessaie.", { code: "bad_response" });
+    const food = pick(o, ["food", "is_food", "nourriture"]);
+    const list = pick(o, ["items", "ingredients", "aliments", "ingrédients"]);
+    if (food === false || food === "false") {
+      throw fail(kind === "photo"
+        ? "Je ne vois pas de nourriture sur cette photo. Reprends le plat bien cadré et éclairé."
+        : "Je n'ai reconnu aucun aliment dans ta description. Précise ce que tu as mangé.", { code: "no_food", detail: clip(o.note, 160) });
+    }
+    let items = [], dropped = 0;
+    for (const it of Array.isArray(list) ? list : []) {
+      if (!isObj(it)) { dropped++; continue; }
+      const n = cap(clip(pick(it, ["n", "name", "nom", "aliment", "ingredient"]), 40));
+      const g = Math.round(toNum(pick(it, ["g", "grams", "grammes", "poids", "weight", "quantite"])) * 10) / 10;
+      let k = toNum(pick(it, ["k100", "kcal100", "kcal_100g", "kcal_per_100g", "kcalPer100g", "kcal_100"]));
+      if (!Number.isFinite(k)) {
+        const tot = toNum(pick(it, ["kcal", "calories"]));
+        if (Number.isFinite(tot) && g > 0) k = (tot / g) * 100;
+      }
+      k = Math.round(k);
+      if (!n || !(g > 0 && g < 3000) || !(k >= 0 && k <= 950)) { dropped++; continue; }
+      // doublon (même nom, même densité) -> on additionne
+      const same = items.find((x) => normTxt(x.n) === normTxt(n) && Math.abs(x.k100 - k) <= Math.max(5, k * 0.05));
+      if (same) { same.g = Math.round((same.g + g) * 10) / 10; continue; }
+      items.push({ n, g, k100: k });
+    }
+    if (!items.length) {
+      throw fail(kind === "photo"
+        ? "L'IA n'a trouvé aucun aliment exploitable. Réessaie avec une photo plus nette, ou ajoute une précision."
+        : "Je n'ai pas réussi à chiffrer ta description. Précise les aliments et les quantités.", { code: "empty" });
+    }
+    // trop d'éléments : on garde les principaux et on regroupe le reste (sans perdre de kcal)
+    if (items.length > MAX_ITEMS) {
+      const kc = (x) => x.g * x.k100;
+      const keep = new Set([...items].sort((a, b) => kc(b) - kc(a)).slice(0, MAX_ITEMS - 1));
+      const rest = items.filter((x) => !keep.has(x));
+      const g = rest.reduce((s, x) => s + x.g, 0);
+      const k = Math.round(rest.reduce((s, x) => s + kc(x), 0) / g);
+      items = items.filter((x) => keep.has(x));
+      if (g < 3000) items.push({ n: "Autres éléments", g: Math.round(g * 10) / 10, k100: k });
+    }
+    const kcal = Math.round(items.reduce((s, x) => s + (x.g * x.k100) / 100, 0));
+    let name = cap(clip(pick(o, ["name", "nom", "plat", "dish"]), 60));
+    if (!name) name = cap(clip(items.slice(0, 3).map((x) => x.n.toLowerCase()).join(", "), 60)) || "Repas";
+    let confidence = confOf(pick(o, ["confidence", "confiance"]));
+    let note = clip(pick(o, ["note", "remarque", "commentaire"]), 160);
+    if (dropped) {
+      confidence = confidence === "haute" ? "moyenne" : "basse";
+      if (!note) note = "Certaines valeurs incohérentes de l'IA ont été ignorées.";
+    }
+    return { name, items, kcal, confidence, note };
+  }
+
+  /* ---------- prompts (français) ---------- */
+  const SHAPE = '{"analyse": "…", "food": true, "name": "Poulet curry et riz", "items": [{"n": "Riz blanc cuit", "g": 200, "k100": 130}], "confidence": "moyenne", "note": "…"}';
+  const RULES = `Règles :
+- "g" : poids en grammes de ce qui est réellement mangé, CUIT / tel que servi (sans os, noyaux, coquille ni emballage).
+- "k100" : kcal pour 100 g de l'aliment tel que servi, valeurs moyennes de la table Ciqual (Anses). Repères : riz blanc cuit 130, pâtes cuites 140, pomme de terre vapeur 85, frites 290, pain 270, blanc de poulet cuit 165, steak haché 15 % cuit 230, saumon cuit 200, œuf 145, légumes verts cuits 25 à 35, huile 900, beurre 745, mayonnaise 680, crème fraîche 300, emmental râpé 380, sucre 400.
+- Calories cachées : ajoute une ligne séparée « Huile (cuisson) » ou « Beurre (cuisson) » dès qu'un aliment est poêlé, sauté, rôti, grillé à la poêle, mijoté ou brillant de gras (souvent 5 à 15 g pour une portion), et une ligne pour toute sauce, vinaigrette, fromage râpé ou garniture probable. Exception : un aliment frit ou pané-frit a déjà sa friture dans son k100 (ex. frites 290, poulet frit 250) : ne la compte pas deux fois.
+- Regroupe les petits éléments semblables et omets ce qui fait moins de 5 kcal (herbes, épices, décoration). Entre 1 et 8 aliments.
+- Noms d'aliments en français, courts (40 caractères max), majuscule initiale, avec le mode de cuisson si utile (« Riz blanc cuit », « Escalope panée frite »). « (cuisson) » est réservé à la matière grasse de cuisson.
+- "name" : nom court et naturel du plat, en français.
+- "confidence" : "haute" si tout est visible et facile à doser ; "basse" si photo floue ou partielle, ingrédients cachés (sauce, bol profond, plat mijoté) ou forte incertitude ; sinon "moyenne".
+- "note" : une phrase courte (120 caractères max) sur la principale incertitude, ou "".
+- "analyse" : 2 phrases max sur les repères utilisés et les quantités clés, écrites AVANT de chiffrer.
+Réponds uniquement avec un objet JSON de cette forme : ${SHAPE}`;
+
+  function hintBlock(hint) {
+    hint = clip(hint, 500);
+    if (!hint) return "";
+    return `\n\nPRÉCISIONS DE L'UTILISATEUR — elles priment sur la photo et sur tes estimations ; applique-les exactement (ingrédients, quantités, cuisson, part réellement mangée : « j'en ai mangé la moitié » ⇒ divise toutes les quantités par 2) :\n« ${hint} »`;
+  }
+  function photoPrompt(hint) {
+    return `Tu es diététicien, expert de l'estimation des portions sur photo. Analyse le repas sur cette photo et estime ses calories.
+Repères d'échelle : assiette plate ≈ 26 cm de diamètre (assiette creuse ≈ 22 cm, bol ≈ 15 cm), fourchette ≈ 19 cm, cuillère à soupe ≈ 15 ml, verre ≈ 20 à 25 cl, main adulte ≈ 18 cm. Juge le volume (surface ET épaisseur), pas seulement la surface.
+Repères de poids : 1 cuillère à soupe d'huile = 10 g ; 1 noix de beurre = 10 g ; un quart d'assiette de riz ou de pâtes sur 2 cm d'épaisseur ≈ 150 g cuits ; un blanc de poulet ≈ 130 g cuit ; un steak haché = 100 à 125 g.
+N'oublie rien de visible : pain, boisson, sauce, dessert, accompagnement sur une assiette à côté.
+Plat à partager (plat familial, pizza entière) : compte UNE portion individuelle et signale-le dans "note". Si une étiquette nutritionnelle est lisible, utilise ses valeurs.
+Si la photo ne montre ni nourriture ni boisson : "food": false, "items": [] et explique pourquoi dans "note".
+${RULES}${hintBlock(hint)}`;
+  }
+  function textPrompt(text) {
+    return `Tu es diététicien. Voici la description libre de ce que l'utilisateur a mangé :
+« ${clip(text, 2000)} »
+Transforme-la en liste d'aliments chiffrée. Utilise EXACTEMENT les quantités indiquées, en convertissant les unités (1 œuf ≈ 55 g sans coquille, 1 c. à soupe d'huile = 10 g, 1 c. à café = 5 g, 1 tranche de pain ≈ 30 g, 1 verre ≈ 20 cl). Sans quantité indiquée, prends une portion adulte moyenne et mets "confidence" à "moyenne" ou "basse". N'ajoute une matière grasse de cuisson que si la cuisson l'implique (poêlé, sauté, au beurre…) et qu'elle n'est pas déjà citée. "food": false seulement si la description ne contient aucun aliment ni boisson.
+${RULES}`;
+  }
+
+  /* ---------- mode démo (sans réseau) ---------- */
+  const DEMO = {
+    photo: {
+      name: "Poulet rôti, riz et haricots verts",
+      items: [
+        { n: "Blanc de poulet rôti", g: 140, k100: 165 },
+        { n: "Riz blanc cuit", g: 180, k100: 130 },
+        { n: "Haricots verts cuits", g: 120, k100: 29 },
+        { n: "Sauce crème moutarde", g: 40, k100: 160 },
+        { n: "Huile d'olive (cuisson)", g: 8, k100: 900 },
+      ],
+      confidence: "moyenne",
+      note: "Mode démo : résultat d'exemple, aucune photo n'a été analysée.",
+    },
+    text: {
+      name: "Omelette et pain",
+      items: [
+        { n: "Œufs (omelette)", g: 110, k100: 155 },
+        { n: "Beurre (cuisson)", g: 5, k100: 745 },
+        { n: "Pain baguette", g: 60, k100: 270 },
+      ],
+      confidence: "moyenne",
+      note: "Mode démo : résultat d'exemple, la description n'a pas été analysée.",
+    },
+  };
+
+  /* ---------- images : décodage, orientation EXIF, réduction ---------- */
+  function newCanvas(w, h) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(w));
+    c.height = Math.max(1, Math.round(h));
+    return c;
+  }
+  function readBuf(blob) {
+    if (blob.arrayBuffer) return blob.arrayBuffer();
+    return new Promise((ok, ko) => {
+      const r = new FileReader();
+      r.onload = () => ok(r.result);
+      r.onerror = () => ko(r.error);
+      r.readAsArrayBuffer(blob);
+    });
+  }
+  // orientation EXIF (1..8) d'un JPEG, 1 si absente
+  function exifOrientation(buf) {
+    const v = new DataView(buf);
+    if (v.byteLength < 4 || v.getUint16(0) !== 0xffd8) return 1;
+    let off = 2;
+    while (off + 4 <= v.byteLength) {
+      const marker = v.getUint16(off);
+      if ((marker & 0xff00) !== 0xff00 || marker === 0xffda) break;
+      const len = v.getUint16(off + 2);
+      if (marker === 0xffe1 && off + 18 <= v.byteLength && v.getUint32(off + 4) === 0x45786966) {
+        const t = off + 10; // en-tête TIFF
+        const le = v.getUint16(t) === 0x4949;
+        const ifd = t + v.getUint32(t + 4, le);
+        if (ifd + 2 > v.byteLength) break;
+        const n = v.getUint16(ifd, le);
+        for (let i = 0; i < n; i++) {
+          const e = ifd + 2 + i * 12;
+          if (e + 12 > v.byteLength) break;
+          if (v.getUint16(e, le) === 0x0112) {
+            const o = v.getUint16(e + 8, le);
+            return o >= 1 && o <= 8 ? o : 1;
+          }
+        }
+        return 1;
+      }
+      if (len < 2) break;
+      off += 2 + len;
+    }
+    return 1;
+  }
+  async function readOrientation(blob) {
+    try { return exifOrientation(await readBuf(blob.slice(0, 131072))); } catch (e) { return 1; }
+  }
+
+  async function viaBitmap(blob) {
+    const b = await createImageBitmap(blob, { imageOrientation: "from-image" });
+    return { src: b, w: b.width, h: b.height, how: "bitmap", close: () => b.close && b.close() };
+  }
+  function viaImg(blob) {
+    return new Promise((ok, ko) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => ok({ src: img, w: img.naturalWidth, h: img.naturalHeight, how: "img", close: () => URL.revokeObjectURL(url) });
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        ko(fail("Impossible de lire cette photo (format non pris en charge). Essaie avec une photo JPEG ou PNG.", { code: "bad_image" }));
+      };
+      img.src = url;
+    });
+  }
+  // Le navigateur applique-t-il déjà l'orientation EXIF ? (testé une fois par méthode
+  // avec un JPEG 2×1 marqué « orientation 6 » : s'il ressort en 1×2, c'est oui)
+  const probes = {};
+  function autoOrients(how) {
+    if (!probes[how]) {
+      probes[how] = (async () => {
+        const c = newCanvas(2, 1);
+        c.getContext("2d").fillRect(0, 0, 2, 1);
+        const jpg = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.9));
+        const bytes = new Uint8Array(await readBuf(jpg));
+        const app1 = new Uint8Array([0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8,
+          0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+        const probe = new Blob([bytes.slice(0, 2), app1, bytes.slice(2)], { type: "image/jpeg" });
+        const d = how === "bitmap" ? await viaBitmap(probe) : await viaImg(probe);
+        const auto = d.w === 1 && d.h === 2;
+        d.close();
+        return auto;
+      })().catch(() => true); // en cas de doute : navigateur récent => orientation déjà appliquée
+    }
+    return probes[how];
+  }
+  async function decode(blob) {
+    if (!blob || typeof blob.size !== "number" || typeof blob.slice !== "function") throw fail("Aucune photo reçue.", { code: "bad_image" });
+    if (blob.type && !/^image\//i.test(blob.type)) throw fail("Ce fichier n'est pas une photo.", { code: "bad_image" });
+    const orient = await readOrientation(blob);
+    let d = null;
+    if (typeof createImageBitmap === "function") {
+      try { d = await viaBitmap(blob); } catch (e) {}
+    }
+    if (!d) d = await viaImg(blob);
+    if (!d.w || !d.h) { d.close(); throw fail("Impossible de lire cette photo.", { code: "bad_image" }); }
+    d.orient = orient > 1 && !(await autoOrients(d.how)) ? orient : 1; // orientation à appliquer à la main
+    return d;
+  }
+  // réduction par paliers de ½ (rendu net, sans crénelage, y compris sur Safari)
+  function resample(src, sx, sy, sw, sh, tw, th) {
+    while (sw > tw * 2 && sh > th * 2) {
+      const c = newCanvas(sw / 2, sh / 2);
+      const x = c.getContext("2d");
+      x.imageSmoothingQuality = "high";
+      x.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      src = c; sx = 0; sy = 0; sw = c.width; sh = c.height;
+    }
+    const out = newCanvas(tw, th);
+    const x = out.getContext("2d");
+    x.imageSmoothingQuality = "high";
+    x.fillStyle = "#fff"; // fond blanc (PNG transparents)
+    x.fillRect(0, 0, out.width, out.height);
+    x.drawImage(src, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    return out;
+  }
+  function orient(ctx, o, w, h) {
+    switch (o) {
+      case 2: ctx.transform(-1, 0, 0, 1, w, 0); break;
+      case 3: ctx.transform(-1, 0, 0, -1, w, h); break;
+      case 4: ctx.transform(1, 0, 0, -1, 0, h); break;
+      case 5: ctx.transform(0, 1, 1, 0, 0, 0); break;
+      case 6: ctx.transform(0, 1, -1, 0, h, 0); break;
+      case 7: ctx.transform(0, -1, -1, 0, h, w); break;
+      case 8: ctx.transform(0, -1, 1, 0, 0, w); break;
+    }
+  }
+  // photo droite, réduite à MAX_SIDE px de côté max
+  async function orientedCanvas(blob) {
+    const d = await decode(blob);
+    try {
+      const k = Math.min(1, MAX_SIDE / Math.max(d.w, d.h));
+      const flat = resample(d.src, 0, 0, d.w, d.h, Math.max(1, Math.round(d.w * k)), Math.max(1, Math.round(d.h * k)));
+      return applyOrientation(flat, d.orient);
+    } finally { d.close(); }
+  }
+  // redresse une image non orientée (orientation EXIF o) — seulement si le navigateur ne l'a pas fait
+  function applyOrientation(flat, o) {
+    if (!(o > 1 && o <= 8)) return flat;
+    const w = flat.width, h = flat.height, rot = o >= 5;
+    const out = newCanvas(rot ? h : w, rot ? w : h);
+    const ctx = out.getContext("2d");
+    orient(ctx, o, w, h);
+    ctx.drawImage(flat, 0, 0);
+    return out;
+  }
+  // une seule photo en cache : makeThumb + analyzePhoto sur le même fichier ne la décodent qu'une fois
+  let cache = null;
+  function oriented(blob) {
+    if (cache && cache.blob === blob) return cache.p;
+    const p = orientedCanvas(blob);
+    cache = { blob, p };
+    p.catch(() => { if (cache && cache.p === p) cache = null; });
+    return p;
+  }
+
+  async function makeThumb(blob, size) {
+    size = Math.max(16, Math.min(1024, Math.round(+size || 160)));
+    const c = await oriented(blob);
+    const s = Math.min(c.width, c.height);
+    const t = resample(c, (c.width - s) / 2, (c.height - s) / 2, s, s, size, size);
+    // vise ≈ 4–8 Ko (la miniature est stockée dans localStorage)
+    const budget = 8000 * (size / 160) * (size / 160);
+    let url = "";
+    for (const q of [0.72, 0.62, 0.52, 0.42]) {
+      url = t.toDataURL("image/jpeg", q);
+      if (url.length <= budget) break;
+    }
+    return url;
+  }
+  async function photoDataUrl(blob) {
+    const c = await oriented(blob);
+    let url = c.toDataURL("image/jpeg", JPEG_Q);
+    if (url.length > 3500000) url = c.toDataURL("image/jpeg", 0.6);
+    return url;
+  }
+
+  /* ---------- analyses ---------- */
+  async function analyze(kind, input, opts) {
+    opts = isObj(opts) ? opts : {};
+    const signal = opts.signal || null;
+    if (signal && signal.aborted) throw abortError();
+    const st = getSettings();
+    if (!st.key) throw fail(NO_KEY, { code: "no_key" });
+    if (kind === "text" && !clip(input, 10)) throw fail("Décris ce que tu as mangé (aliments et quantités).", { code: "empty_input" });
+    const t0 = now();
+    if (isDemoKey(st.key)) {
+      await sleep(1200, signal);
+      const r = sanitize(JSON.parse(JSON.stringify(DEMO[kind])), kind);
+      Object.defineProperty(r, "_meta", { value: { demo: true, ms: Math.round(now() - t0) } });
+      return r;
+    }
+    const dl = deadline(signal, CFG.timeoutMs);
+    try {
+      let content;
+      if (kind === "photo") {
+        const url = await photoDataUrl(input);
+        if (dl.signal.aborted) throw abortError();
+        content = [{ type: "text", text: photoPrompt(opts.hint) }, { type: "image_url", image_url: { url } }];
+      } else {
+        content = textPrompt(input) + hintBlock(opts.hint);
+      }
+      const r = await complete(st, content, dl);
+      const res = sanitize(r.json, kind);
+      Object.defineProperty(res, "_meta", {
+        value: { ms: Math.round(now() - t0), usage: r.usage, model: st.model, analyse: clip(r.json.analyse, 400) },
+      });
+      return res;
+    } catch (e) {
+      throw dl.error(e);
+    } finally {
+      dl.done();
+    }
+  }
+  const analyzePhoto = (file, opts) => analyze("photo", file, opts);
+  const analyzeText = (text, opts) => analyze("text", text, opts);
+
+  /* ---------- test de la clé ---------- */
+  // testKey() teste les réglages enregistrés ; testKey({ key, model }) teste des valeurs avant de les enregistrer
+  async function testKey(over) {
+    const st = getSettings();
+    if (isObj(over)) {
+      if (over.key !== undefined) st.key = cleanKey(over.key);
+      if (over.model !== undefined) st.model = cleanModel(over.model) || DEFAULT_MODEL;
+    }
+    if (!st.key) return { ok: false, error: NO_KEY };
+    if (isDemoKey(st.key)) return { ok: true, model: st.model, demo: true };
+    const dl = deadline(null, CFG.testTimeoutMs);
+    try {
+      const res = await net(API + "/models", { headers: { Authorization: "Bearer " + st.key }, signal: dl.signal });
+      const text = res.text;
+      if (!res.ok) return { ok: false, error: apiError(res.status, text, st.model).error.message };
+      let list = [];
+      try { list = JSON.parse(text).data || []; } catch (e) {}
+      const m = list.find((x) => x && x.id === st.model);
+      if (list.length && (!m || m.active === false)) {
+        return {
+          ok: false,
+          error: st.model === DEFAULT_MODEL
+            ? `Clé valide, mais le modèle « ${st.model} » n'est plus proposé par Groq. Indique un autre modèle capable de lire les photos (console.groq.com/docs/vision).`
+            : `Clé valide, mais le modèle « ${st.model} » n'est pas disponible. Laisse le champ « modèle » vide pour utiliser ${DEFAULT_MODEL}.`,
+        };
+      }
+      return { ok: true, model: st.model };
+    } catch (e) {
+      const err = dl.error(e);
+      return { ok: false, error: err.code === "timeout" ? "Groq ne répond pas. Vérifie ta connexion puis réessaie." : err.message };
+    } finally {
+      dl.done();
+    }
+  }
+
+  window.AI = {
+    DEFAULT_MODEL,
+    hasKey,
+    getSettings,
+    setSettings,
+    isDemo,
+    testKey,
+    makeThumb,
+    analyzePhoto,
+    analyzeText,
+    // outils internes exposés pour les tests (ne pas utiliser dans l'app)
+    _t: { CFG, extractJson, sanitize, apiError, retryAfter, exifOrientation, buildBody, photoPrompt, textPrompt, photoDataUrl, autoOrients, applyOrientation },
+  };
+})();

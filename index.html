@@ -36,9 +36,10 @@ h2{font-size:15px;margin:0 0 10px;color:var(--muted);font-weight:600;text-transf
 .row > *{flex:1;min-width:0}
 .muted{color:var(--muted)} .small{font-size:13px}
 label{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
-input,select{width:100%;font:inherit;font-size:16px;color:var(--text);background:var(--card2);
+input,select,textarea{width:100%;font:inherit;font-size:16px;color:var(--text);background:var(--card2);
   border:1px solid var(--line);border-radius:12px;padding:11px 12px;outline:none;appearance:none;-webkit-appearance:none}
-input:focus,select:focus{border-color:var(--blue)}
+input:focus,select:focus,textarea:focus{border-color:var(--blue)}
+textarea{resize:none;line-height:1.4}
 .field{margin-bottom:12px}
 button{font:inherit;border:0;border-radius:12px;padding:12px 14px;background:var(--card2);color:var(--text);cursor:pointer}
 button.primary{background:var(--accent);color:var(--accent-ink);font-weight:600;width:100%}
@@ -116,9 +117,147 @@ nav button svg{width:24px;height:24px}
 nav button.on{color:var(--accent)}
 .view{display:none}.view.on{display:block}
 .toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--text);color:var(--bg);
-  padding:10px 16px;border-radius:99px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:50}
+  padding:10px 16px;border-radius:99px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:70;
+  display:flex;align-items:center;max-width:calc(100vw - 32px)}
+.toast span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .toast.on{opacity:1}
+.toast.act.on{pointer-events:auto}
+.toast button{background:transparent;color:inherit;font-weight:700;font-size:14px;padding:2px 0 2px 12px;margin-left:12px;border-radius:0;
+  border-left:1px solid color-mix(in srgb,var(--bg) 35%,transparent);white-space:nowrap}
 .daylink{cursor:pointer}
+
+/* ---- ajout : photo du plat ---- */
+.vh{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden}
+.bigbtn{display:flex;align-items:center;gap:14px;width:100%;margin:0;padding:14px 16px;border-radius:18px;background:var(--accent);color:var(--accent-ink);
+  cursor:pointer;user-select:none;-webkit-user-select:none;transition:transform .12s}
+.bigbtn:active{transform:scale(.98)}
+.bigbtn .bic{width:48px;height:48px;flex:0 0 48px;border-radius:14px;background:rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center}
+.bigbtn .bic svg{width:27px;height:27px}
+.bigbtn b{display:block;font-size:19px;font-weight:700;letter-spacing:-.01em}
+.bigbtn small{display:block;font-size:13px;opacity:.8;margin-top:1px}
+.subbtns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.btn2{display:flex;align-items:center;justify-content:center;gap:7px;margin:0;padding:11px 8px;border-radius:12px;background:var(--card2);color:var(--text);
+  font-size:15px;font-weight:500;cursor:pointer;user-select:none;-webkit-user-select:none}
+.btn2 svg{width:19px;height:19px;color:var(--muted)}
+.sublabel{font-size:13px;color:var(--muted);margin:16px 2px 8px;font-weight:600}
+.sublabel span{font-weight:400}
+.plats{display:flex;gap:10px;overflow-x:auto;margin:0 -16px;padding:2px 16px 4px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.plats::-webkit-scrollbar{display:none}
+.plat{flex:0 0 78px;width:78px;padding:0;background:transparent;color:var(--text);text-align:center;border-radius:0}
+.plat .pi{position:relative;display:block;width:64px;height:64px;margin:0 auto 5px}
+.plat img,.plat .ph{width:64px;height:64px;border-radius:18px;object-fit:cover;display:flex;align-items:center;justify-content:center;background:var(--card2);font-size:28px}
+.plat .add{position:absolute;right:-5px;bottom:-5px;width:23px;height:23px;border-radius:50%;background:var(--accent);color:var(--accent-ink);
+  font-size:17px;font-weight:700;line-height:19px;border:2px solid var(--card)}
+.plat .nm{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:12px;line-height:1.25;min-height:30px}
+.plat .kc{display:block;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.mtoggle{width:100%;margin-top:10px;background:transparent;color:var(--blue);font-size:15px;display:flex;align-items:center;justify-content:center;gap:6px;padding:8px}
+.mtoggle svg{width:16px;height:16px;transition:transform .2s}
+.mtoggle[aria-expanded="true"] svg{transform:rotate(180deg)}
+#manual{display:none;margin-top:6px;padding-top:14px;border-top:1px solid var(--line)}
+#manual.on{display:block}
+
+/* ---- repas : ligne plat ---- */
+.list .it.pitem{display:block;padding:0}
+.prow{display:flex;align-items:center;gap:10px;padding:10px 0;cursor:pointer}
+.thumb{width:54px;height:54px;flex:0 0 54px;border-radius:14px;object-fit:cover;background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:24px}
+.list .prow .n .pn{font-weight:600;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.25}
+.chev{color:var(--muted);font-size:22px;line-height:1;width:14px;text-align:center;transition:transform .2s;flex:0 0 14px}
+.prow .chev{width:38px;flex:0 0 38px}
+.pitem.open .prow .chev{transform:rotate(90deg)}
+.pdetail{display:none;padding:0 0 12px 64px}
+.pitem.open .pdetail{display:block}
+.pdetail .ing{display:flex;justify-content:space-between;gap:10px;font-size:14px;padding:3px 0}
+.pdetail .ing span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdetail .ing span:last-child{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.pdetail .acts{display:flex;gap:8px;margin-top:10px}
+.list .pdetail .acts button{font-size:14px;padding:8px 14px;background:var(--card2);color:var(--text)}
+.list .pdetail .acts button.danger{color:var(--bad)}
+.mthumb{width:38px;height:38px;flex:0 0 38px;border-radius:10px;object-fit:cover;background:var(--card2)}
+.list .it .mthumb{flex:0 0 38px}
+
+/* ---- feuille (bottom sheet) ---- */
+html.noscroll,html.noscroll body{overflow:hidden}
+.sheet-bg{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:60;opacity:0;pointer-events:none;transition:opacity .25s}
+.sheet-bg.on{opacity:1;pointer-events:auto}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:61;max-width:560px;margin:0 auto;background:var(--card);border-radius:22px 22px 0 0;
+  max-height:92vh;max-height:calc(100dvh - env(safe-area-inset-top) - 10px);display:flex;flex-direction:column;
+  transform:translateY(105%);transition:transform .32s cubic-bezier(.2,.8,.2,1);box-shadow:0 -10px 40px rgba(0,0,0,.3);visibility:hidden}
+.sheet.on{transform:none;visibility:visible}
+.sheet .grab{width:38px;height:5px;border-radius:3px;background:var(--line);margin:8px auto 0;flex:0 0 auto}
+.sh-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 10px 4px 18px;flex:0 0 auto}
+.sh-head b{font-size:17px}
+.sh-head button{width:34px;height:34px;padding:0;border-radius:50%;font-size:15px;color:var(--muted)}
+.sh-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:6px 16px 14px;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.sh-foot{flex:0 0 auto;padding:10px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
+.sh-foot button{width:100%;font-size:17px;padding:15px}
+.hero{position:relative;overflow:hidden;border-radius:18px;margin-bottom:10px;background:var(--card2)}
+.hero img,.hero .ph{width:100%;height:220px;object-fit:cover;display:flex;align-items:center;justify-content:center;font-size:64px}
+.hero.scan img{filter:saturate(.9) brightness(.9)}
+.hero.scan::after{content:"";position:absolute;left:0;right:0;top:0;height:34%;
+  background:linear-gradient(180deg,transparent,color-mix(in srgb,var(--accent) 45%,transparent),transparent);animation:scan 1.6s ease-in-out infinite alternate}
+@keyframes scan{from{transform:translateY(-40%)}to{transform:translateY(230%)}}
+.hero.dim img{filter:grayscale(.6) brightness(.7);height:140px}
+.tag{position:absolute;top:10px;left:10px;background:rgba(0,0,0,.55);color:#fff;font-size:12px;font-weight:600;padding:4px 10px;border-radius:99px;
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.quote{background:var(--card2);border-radius:16px;padding:16px;font-size:15px;margin-bottom:12px;color:var(--muted);font-style:italic}
+.load-t{font-size:19px;font-weight:700;margin:6px 0 3px}
+.load-s{color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+.prog{height:4px;border-radius:2px;background:var(--card2);overflow:hidden;margin-top:16px}
+.prog i{display:block;height:100%;width:35%;background:var(--accent);border-radius:2px;animation:prog 1.3s ease-in-out infinite}
+@keyframes prog{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
+.mini{display:flex;gap:12px;align-items:center;margin-bottom:6px}
+.mini img,.mini .ph{width:76px;height:76px;flex:0 0 76px;border-radius:16px;object-fit:cover;background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:34px}
+.sheet .tname{display:block;font-size:21px;font-weight:700;line-height:1.25;background:transparent;border-color:transparent;padding:6px 8px;margin-left:-8px;
+  width:calc(100% + 8px);letter-spacing:-.01em;overflow:hidden;resize:none}
+.sheet .tname:focus{border-color:var(--blue);background:var(--card2)}
+.tot{display:flex;align-items:baseline;gap:6px}
+.tot b{font-size:46px;line-height:1.05;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.tot .u{font-size:18px;color:var(--muted);font-weight:600}
+.conf{margin-left:auto;align-self:center;font-size:12.5px;font-weight:600;padding:5px 10px;border-radius:99px;white-space:nowrap}
+.conf.haute{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent)}
+.conf.moyenne{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.conf.basse{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
+.note{font-size:14px;color:var(--muted);margin:4px 0 0}
+.lbl{font-size:13px;color:var(--muted);font-weight:600;margin:16px 2px 6px}
+.seg{display:flex;background:var(--card2);border-radius:12px;padding:3px;gap:3px}
+.seg button{flex:1;padding:9px 0;background:transparent;border-radius:9px;font-weight:600;font-size:15px;color:var(--text)}
+.seg button.on{background:var(--accent);color:var(--accent-ink)}
+details.ings{margin-top:14px;background:var(--card2);border-radius:14px}
+details.ings summary{list-style:none;padding:13px 14px;display:flex;justify-content:space-between;align-items:center;font-weight:600;cursor:pointer}
+details.ings summary::-webkit-details-marker{display:none}
+details.ings[open] summary .chev{transform:rotate(90deg)}
+.ing-list{padding:0 14px}
+.ing-r{display:flex;align-items:center;gap:6px;padding:8px 0;border-top:1px solid var(--line)}
+.ing-r .in{flex:1;min-width:0;font-size:15px;line-height:1.25}
+.ing-r .in small{display:block;color:var(--muted);font-size:12px}
+.sheet .ing-r input{width:64px;flex:0 0 64px;padding:7px 8px;text-align:right;background:var(--card)}
+.ing-r .gu{font-size:13px;color:var(--muted)}
+.ing-r .ik{width:50px;flex:0 0 50px;text-align:right;font-variant-numeric:tabular-nums;font-size:14px;line-height:1.15}
+.ing-r .ik small{display:block;font-size:11px;font-weight:400;color:var(--muted)}
+.ing-r button{padding:6px 6px 6px 8px;background:transparent;color:var(--muted)}
+.ing-add{padding:6px 14px 14px}
+.sheet .ing-add input{background:var(--card)}
+.sugg.inline{position:static;display:block;box-shadow:none;margin-top:6px;max-height:none;background:var(--card)}
+.sugg.inline:empty{display:none}
+.re{display:flex;gap:8px}
+.re input{flex:1;min-width:0}
+.re button{flex:0 0 auto;font-weight:600;color:var(--blue)}
+.btncol{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.nokey{text-align:center;padding:10px 6px 4px}
+.nokey .big{font-size:52px;line-height:1;margin-bottom:8px}
+.nokey p{margin:6px 0}
+
+/* ---- profil : IA ---- */
+.pw{display:flex;gap:8px}
+.pw input{flex:1;min-width:0}
+.pw button{flex:0 0 auto;font-size:14px}
+a{color:var(--blue)}
+.flash{animation:flash 1.6s ease-out}
+@keyframes flash{0%,40%{box-shadow:0 0 0 3px var(--blue)}100%{box-shadow:0 0 0 3px transparent}}
+@media (prefers-reduced-motion: reduce){
+  .hero.scan::after,.prog i,.flash{animation:none}
+  .sheet,.sheet-bg{transition:none}
+}
 </style>
 </head>
 <body>
@@ -155,29 +294,46 @@ nav button.on{color:var(--accent)}
     <div class="status" id="status"></div>
   </div>
 
-  <div class="card">
-    <h2>Ajouter un aliment</h2>
-    <div class="field search">
-      <input id="foodSearch" placeholder="Rechercher (ex : poulet, riz, pomme…)" autocomplete="off" autocorrect="off">
-      <div class="sugg" id="sugg"></div>
-    </div>
-    <div id="customKcalWrap" class="field" style="display:none">
-      <label>Aliment inconnu : kcal pour 100 g</label>
-      <input id="customKcal" inputmode="decimal" placeholder="ex : 250">
-      <div class="small muted" style="margin-top:4px">Regarde l'étiquette du produit. Il sera ajouté à ta liste d'aliments.</div>
-    </div>
-    <div class="field">
-      <label>Quantité (grammes)</label>
-      <input id="grams" inputmode="decimal" placeholder="ex : 150">
-      <div class="chips" id="portionChips"></div>
-    </div>
-    <div class="preview" id="preview">– kcal</div>
-    <button class="primary" id="addFood" disabled>Ajouter</button>
-  </div>
-
-  <div class="card">
+  <div class="card" id="mealCard">
     <h2>Repas du jour</h2>
     <div class="list" id="mealList"></div>
+  </div>
+
+  <div class="card" id="addCard">
+    <h2>Ajouter au repas</h2>
+    <label class="bigbtn" for="camInput" id="photoBtn">
+      <span class="bic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h1.6l1.4-2h7l1.4 2h1.6A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.8"/></svg></span>
+      <span><b>Photo du plat</b><small id="photoSub">L'IA estime les calories</small></span>
+    </label>
+    <input type="file" id="camInput" class="vh" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+    <input type="file" id="libInput" class="vh" accept="image/*" tabindex="-1" aria-hidden="true">
+    <div class="subbtns">
+      <label class="btn2" for="libInput" id="libBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 9"/></svg>Mes photos</label>
+      <button class="btn2" id="descBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>Décrire</button>
+    </div>
+    <div id="platsWrap" style="display:none">
+      <div class="sublabel">Mes plats <span>· touche pour ajouter</span></div>
+      <div class="plats" id="platsRow"></div>
+    </div>
+    <button class="mtoggle" id="manualToggle" type="button" aria-expanded="false" aria-controls="manual">Aliment par aliment <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div id="manual">
+      <div class="field search">
+        <input id="foodSearch" placeholder="Rechercher (ex : poulet, riz, pomme…)" autocomplete="off" autocorrect="off">
+        <div class="sugg" id="sugg"></div>
+      </div>
+      <div id="customKcalWrap" class="field" style="display:none">
+        <label>Aliment inconnu : kcal pour 100 g</label>
+        <input id="customKcal" inputmode="decimal" placeholder="ex : 250">
+        <div class="small muted" style="margin-top:4px">Regarde l'étiquette du produit. Il sera ajouté à ta liste d'aliments.</div>
+      </div>
+      <div class="field">
+        <label>Quantité (grammes)</label>
+        <input id="grams" inputmode="decimal" placeholder="ex : 150">
+        <div class="chips" id="portionChips"></div>
+      </div>
+      <div class="preview" id="preview">– kcal</div>
+      <button class="primary" id="addFood" disabled>Ajouter</button>
+    </div>
   </div>
 
   <div class="card">
@@ -298,9 +454,22 @@ nav button.on{color:var(--accent)}
     <div class="status" id="cWarn" style="display:none"></div>
     <p class="small muted">Formule Mifflin-St Jeor. 1 kg de graisse ≈ 7 700 kcal. Pas : ≈ 0,0005 kcal × poids par pas au-delà de 3 000 pas. Sport : MET musculation 5, cardio 7, HIIT 9. Ce sont des estimations.</p>
   </div>
+  <div class="card" id="aiCard">
+    <h2>IA photo (Groq)</h2>
+    <p class="small muted" style="margin-top:0">Prends ton plat en photo : l'IA (Groq) reconnaît les aliments et estime les calories. Il te faut une clé API Groq personnelle.</p>
+    <div class="field"><label for="aiKey">Clé API Groq</label>
+      <div class="pw"><input id="aiKey" type="password" placeholder="gsk_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button id="aiShow" type="button">Afficher</button></div>
+    </div>
+    <div class="field"><label for="aiModel">Modèle</label><input id="aiModel" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+    <div class="row"><button class="primary" id="aiSave">Enregistrer</button><button id="aiTest">Tester</button></div>
+    <div class="status" id="aiStatus" style="display:none"></div>
+    <p class="small muted">🔒 La clé reste sur ce téléphone : elle n'est envoyée qu'à Groq et n'est <b>pas incluse dans l'export</b>.<br>
+      Pas encore de clé ? <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Crée-la sur console.groq.com</a> puis colle-la ici.<br>
+      Pour essayer sans clé, tape <b>demo</b> (résultat d'exemple, sans réseau).</p>
+  </div>
   <div class="card">
     <h2>Sauvegarde</h2>
-    <p class="small muted">Tes données restent sur ton iPhone. Exporte-les de temps en temps.</p>
+    <p class="small muted">Tes données restent sur ton iPhone. Exporte-les de temps en temps.<br><span id="storeInfo"></span></p>
     <div class="row">
       <button id="exportBtn">Exporter</button>
       <button id="importBtn">Importer</button>
@@ -318,7 +487,16 @@ nav button.on{color:var(--accent)}
 </nav>
 <div class="toast" id="toast"></div>
 
+<div class="sheet-bg" id="sheetBg"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="shTitle">
+  <div class="grab"></div>
+  <div class="sh-head"><b id="shTitle"></b><button id="shClose" type="button" aria-label="Fermer">✕</button></div>
+  <div class="sh-body" id="shBody"></div>
+  <div class="sh-foot" id="shFoot"></div>
+</div>
+
 <script src="foods.js"></script>
+<script src="ai.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

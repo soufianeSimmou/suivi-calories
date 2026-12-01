@@ -2,15 +2,38 @@
 
 /* ---------- stockage ---------- */
 const KEY = "suivi-calories-v1";
+const isPlat = (e) => !!e && e.type === "plat";
+// miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
+const okPhoto = (p) => (typeof p === "string" && /^data:image\/(jpeg|png|webp);base64,[a-z0-9+/=]+$/i.test(p) ? p : null);
+function sanitize(d) {
+  const out = { profile: null, days: {}, custom: [], ...d };
+  if (!out.days || typeof out.days !== "object" || Array.isArray(out.days)) out.days = {};
+  if (!Array.isArray(out.custom)) out.custom = [];
+  for (const k of Object.keys(out.days)) {
+    const v = out.days[k];
+    if (!v || typeof v !== "object") { delete out.days[k]; continue; }
+    v.foods = (Array.isArray(v.foods) ? v.foods : []).filter((e) => e && typeof e === "object");
+    for (const e of v.foods) {
+      if (!isPlat(e)) continue;
+      e.items = (Array.isArray(e.items) ? e.items : []).filter((it) => it && typeof it === "object");
+      e.photo = okPhoto(e.photo);
+      if (typeof e.n !== "string" || !e.n.trim()) e.n = "Plat";
+    }
+  }
+  return out;
+}
 function load() {
   try {
     const d = JSON.parse(localStorage.getItem(KEY));
-    if (d && typeof d === "object") return { profile: null, days: {}, custom: [], ...d };
+    if (d && typeof d === "object") return sanitize(d);
   } catch (e) {}
   return { profile: null, days: {}, custom: [] };
 }
 let S = load();
-const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
+  catch (e) { toast("Mémoire pleine : exporte tes données (Profil)"); return false; }
+}
 
 /* ---------- utilitaires ---------- */
 const $ = (id) => document.getElementById(id);
@@ -26,10 +49,34 @@ const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0
 const parseIso = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (k, n) => { const d = parseIso(k); d.setDate(d.getDate() + n); return iso(d); };
 const today = () => iso(new Date());
-function toast(msg) {
-  const t = $("toast"); t.textContent = msg; t.classList.add("on");
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 1800);
+function toast(msg, action) {
+  const t = $("toast");
+  t.innerHTML = "";
+  const sp = document.createElement("span"); sp.textContent = msg; t.appendChild(sp);
+  t.classList.toggle("act", !!action);
+  if (action) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = action.label;
+    b.onclick = () => { t.classList.remove("on", "act"); clearTimeout(toast.t); action.fn(); };
+    t.appendChild(b);
+  }
+  t.classList.add("on");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on", "act"), action ? 5000 : 1800);
 }
+
+/* ---------- kcal : UN seul calcul pour tout ---------- */
+// Aliment simple {g, k100} ou plat {type:"plat", items:[{g, k100}]} -> kcal
+function kcalOf(e) {
+  if (!e) return 0;
+  if (isPlat(e)) return (Array.isArray(e.items) ? e.items : []).reduce((s, it) => s + kcalOf(it), 0);
+  const g = Number(e.g), k = Number(e.k100);
+  return Number.isFinite(g) && Number.isFinite(k) ? (g * k) / 100 : 0;
+}
+const kcalSum = (list) => list.reduce((s, e) => s + kcalOf(e), 0);
+const thumbHtml = (photo, cls = "") => {
+  const p = okPhoto(photo);
+  return p ? `<img class="${cls}" src="${p}" alt="">` : `<span class="${cls} ph" aria-hidden="true">🍽️</span>`;
+};
 
 let cur = today();
 let curMonth = cur.slice(0, 7);
@@ -68,11 +115,28 @@ function recentFoods(max = 8) {
   const keys = Object.keys(S.days).sort().reverse();
   for (const k of keys) {
     for (const e of [...S.days[k].foods].reverse()) {
+      if (isPlat(e)) continue; // les plats sont dans « Mes plats »
       const key = norm(e.n);
       if (seen.has(key)) continue;
       seen.add(key);
       const f = allFoods().find((x) => norm(x.n) === key) || { n: e.n, k: e.k100, p: 0, pl: "" };
       out.push(f);
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+// plats déjà mangés (le plus récent d'abord, un par nom) -> re-ajout en 1 tap, sans nouvelle analyse
+function myPlats(max = 12) {
+  const seen = new Set(), out = [];
+  for (const k of Object.keys(S.days).sort().reverse()) {
+    const foods = S.days[k].foods;
+    for (let i = foods.length - 1; i >= 0; i--) {
+      const e = foods[i];
+      if (!isPlat(e) || !e.items.length) continue;
+      const key = norm(e.n);
+      if (seen.has(key)) continue;
+      seen.add(key); out.push(e);
       if (out.length >= max) return out;
     }
   }
@@ -105,7 +169,7 @@ function calc(k) {
   const baseLimit = maint - deficit;
   const limit = baseLimit + (p.eatBack ? act : 0);
   const goal = Math.min(p.goal || baseLimit, limit);
-  const eaten = d.foods.reduce((s, e) => s + (e.g * e.k100) / 100, 0);
+  const eaten = kcalSum(d.foods);
   const burned = maint + act; // dépense totale estimée de la journée
   return { w, bmr, maint, deficit, stepsK, sportK, act, baseLimit, limit, goal, eaten, burned };
 }
@@ -165,21 +229,59 @@ function renderBudget() {
     : "";
 }
 
+const openPlats = new Set(); // `at` des plats dépliés dans « Repas du jour »
+function platRow(e, i) {
+  const open = openPlats.has(e.at);
+  const time = e.at ? new Date(e.at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : "";
+  const nb = e.items.length;
+  return `
+    <div class="it pitem${open ? " open" : ""}">
+      <div class="prow" data-tog="${i}" role="button" aria-expanded="${open}">
+        ${thumbHtml(e.photo, "thumb")}
+        <div class="n"><div class="pn">${esc(e.n)}</div><div class="small muted">${nb} ingrédient${nb > 1 ? "s" : ""}${time ? " · " + time : ""}</div></div>
+        <div class="v">${fmt(kcalOf(e))} kcal</div>
+        <span class="chev" aria-hidden="true">›</span>
+      </div>
+      <div class="pdetail">
+        ${e.items.map((it) => `<div class="ing"><span>${esc(it.n)}</span><span>${fmt1(it.g)} g · ${fmt(kcalOf(it))} kcal</span></div>`).join("")}
+        <div class="acts"><button type="button" data-pedit="${i}">Modifier</button><button type="button" class="danger" data-pdel="${i}">Supprimer</button></div>
+      </div>
+    </div>`;
+}
 function renderMeal() {
+  renderPlats();
   const d = day(cur);
   const el = $("mealList");
-  if (!d.foods.length) { el.innerHTML = `<div class="empty">Aucun aliment noté.</div>`; return; }
-  const total = d.foods.reduce((s, e) => s + (e.g * e.k100) / 100, 0);
-  el.innerHTML = d.foods.map((e, i) => `
+  // carte cachée quand le jour est vide : le bouton photo remonte juste sous l'anneau
+  $("mealCard").style.display = d.foods.length ? "" : "none";
+  if (!d.foods.length) { el.innerHTML = ""; return; }
+  const total = kcalSum(d.foods);
+  el.innerHTML = d.foods.map((e, i) => isPlat(e) ? platRow(e, i) : `
     <div class="it">
       <div class="n daylink" data-edit="${i}"><div>${esc(e.n)}</div><div class="small muted">${fmt1(e.g)} g · ${fmt(e.k100)} kcal/100 g</div></div>
-      <div class="v">${fmt((e.g * e.k100) / 100)} kcal</div>
+      <div class="v">${fmt(kcalOf(e))} kcal</div>
       <button data-del="${i}" aria-label="Supprimer">✕</button>
     </div>`).join("") +
     `<div class="it"><div class="n"><b>Total</b></div><div class="v">${fmt(total)} kcal</div><button style="visibility:hidden">✕</button></div>`;
 }
+function removeEntry(foods, e, label) {
+  const i = foods.indexOf(e); if (i < 0) return;
+  foods.splice(i, 1); save(); renderMeal(); renderBudget();
+  toast(`${label} supprimé`, { label: "Annuler", fn: () => { foods.splice(Math.min(i, foods.length), 0, e); save(); renderMeal(); renderBudget(); } });
+}
 $("mealList").addEventListener("click", (ev) => {
   const d = day(cur, true);
+  let b;
+  if ((b = ev.target.closest("[data-pdel]"))) { const e = d.foods[+b.dataset.pdel]; if (e) removeEntry(d.foods, e, e.n); return; }
+  if ((b = ev.target.closest("[data-pedit]"))) { const e = d.foods[+b.dataset.pedit]; if (e) editPlat(d.foods, e); return; }
+  if ((b = ev.target.closest("[data-tog]"))) {
+    const e = d.foods[+b.dataset.tog]; if (!e) return;
+    const open = !openPlats.has(e.at);
+    if (open) openPlats.add(e.at); else openPlats.delete(e.at);
+    b.parentElement.classList.toggle("open", open);
+    b.setAttribute("aria-expanded", open);
+    return;
+  }
   const del = ev.target.closest("[data-del]");
   if (del) { d.foods.splice(+del.dataset.del, 1); save(); renderMeal(); renderBudget(); return; }
   const ed = ev.target.closest("[data-edit]");
@@ -189,6 +291,36 @@ $("mealList").addEventListener("click", (ev) => {
     if (v && v > 0) { e.g = v; save(); renderMeal(); renderBudget(); }
   }
 });
+
+/* ---- Mes plats (re-ajout en 1 tap) ---- */
+function renderPlats() {
+  const list = myPlats();
+  $("platsWrap").style.display = list.length ? "block" : "none";
+  $("platsRow")._list = list;
+  $("platsRow").innerHTML = list.map((e, i) => `
+    <button type="button" class="plat" data-qp="${i}" aria-label="Ajouter ${esc(e.n)}">
+      <span class="pi">${thumbHtml(e.photo)}<span class="add" aria-hidden="true">+</span></span>
+      <span class="nm">${esc(e.n)}</span><span class="kc">${fmt(kcalOf(e))} kcal</span>
+    </button>`).join("");
+}
+$("platsRow").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-qp]"); if (!b) return;
+  const src = $("platsRow")._list[+b.dataset.qp]; if (!src) return;
+  addPlat({ type: "plat", n: src.n, photo: src.photo || null, items: src.items.map((it) => ({ n: it.n, g: it.g, k100: it.k100 })), at: Date.now() });
+});
+function addPlat(e) {
+  const foods = day(cur, true).foods;
+  foods.push(e);
+  let msg = `${e.n} ajouté · ${fmt(kcalOf(e))} kcal`;
+  if (!save()) {
+    // mémoire pleine : on garde le plat sans sa miniature
+    if (e.photo) { e.photo = null; if (save()) msg = `${e.n} ajouté (sans photo : mémoire pleine)`; else { foods.pop(); return; } }
+    else { foods.pop(); return; }
+  }
+  renderMeal(); renderBudget();
+  window.scrollTo({ top: 0, behavior: "smooth" }); // l'anneau + la ligne du plat, ensemble à l'écran
+  toast(msg, { label: "Annuler", fn: () => { const i = foods.indexOf(e); if (i >= 0) { foods.splice(i, 1); save(); renderMeal(); renderBudget(); } } });
+}
 
 function renderActivity() {
   const d = day(cur);
@@ -202,6 +334,7 @@ function renderActivity() {
 function renderDay() {
   $("dayLabel").innerHTML = dayLabel(cur);
   $("nextDay").disabled = cur >= today();
+  updPhotoSub();
   renderBudget(); renderMeal(); renderActivity();
 }
 $("prevDay").onclick = () => { cur = addDays(cur, -1); renderDay(); };
@@ -224,7 +357,18 @@ function onActivity() {
 ["steps", "sportH", "dayWeight"].forEach((id) => $(id).addEventListener("input", onActivity));
 $("sportType").addEventListener("change", onActivity);
 
-/* ---- ajout d'aliment ---- */
+/* ---- ajout manuel (aliment par aliment, replié par défaut) ---- */
+function openManual(focus) {
+  $("manual").classList.add("on");
+  $("manualToggle").setAttribute("aria-expanded", "true");
+  if (focus) { $("foodSearch").focus(); $("addCard").scrollIntoView({ block: "start", behavior: "smooth" }); }
+}
+$("manualToggle").onclick = () => {
+  const on = !$("manual").classList.contains("on");
+  $("manual").classList.toggle("on", on);
+  $("manualToggle").setAttribute("aria-expanded", on);
+  if (on) $("foodSearch").focus();
+};
 let selected = null;
 function showSugg(list, title) {
   const box = $("sugg");
@@ -284,7 +428,7 @@ function pending() {
 }
 function updatePreview() {
   const p = pending();
-  $("preview").textContent = p ? `${fmt((p.g * p.k100) / 100)} kcal` : "– kcal";
+  $("preview").textContent = p ? `${fmt(kcalOf(p))} kcal` : "– kcal";
   $("addFood").disabled = !p;
 }
 $("addFood").onclick = () => {
@@ -295,9 +439,307 @@ $("addFood").onclick = () => {
   $("foodSearch").value = ""; $("grams").value = ""; $("customKcal").value = "";
   $("customKcalWrap").style.display = "none"; $("portionChips").innerHTML = "";
   selected = null; updatePreview();
+  // la liste est au-dessus du formulaire : on compense pour que le formulaire ne bouge pas sous le doigt
+  const y0 = $("addCard").getBoundingClientRect().top;
   renderMeal(); renderBudget();
+  window.scrollBy(0, $("addCard").getBoundingClientRect().top - y0);
   toast(`${p.n} ajouté`);
 };
+
+/* ================= PLAT EN PHOTO (IA) ================= */
+const aiOk = () => typeof window.AI === "object" && window.AI !== null;
+const aiReady = () => { try { return aiOk() && AI.hasKey(); } catch (e) { return false; } };
+const aiDemo = () => { try { return aiOk() && AI.isDemo(); } catch (e) { return false; } };
+function updPhotoSub() {
+  $("photoSub").textContent = !aiOk() ? "Module IA indisponible"
+    : !aiReady() ? "À activer : ta clé Groq (Profil)"
+    : aiDemo() ? "Mode démo : résultat d'exemple"
+    : "L'IA estime les calories";
+}
+
+const SH = { ctrl: null, timer: null, locked: false }; // locked = ne se ferme pas d'un tap à côté
+let RV = null; // plat en cours : { mode, src, file, objUrl, thumbP, text, name, items, factor, conf, note, hint, entry, foods }
+const PORTIONS = [[0.5, "½"], [0.75, "¾"], [1, "Tout"], [1.25, "1¼"], [1.5, "1½"]];
+const CONF_TXT = { haute: "Confiance haute", moyenne: "Confiance moyenne", basse: "Confiance basse" };
+const LOAD_MSG = [[0, "Je regarde ton assiette…"], [3, "J'identifie les aliments…"], [7, "J'estime les quantités…"], [12, "Je calcule les calories…"], [20, "Encore un instant…"], [35, "C'est plus long que d'habitude…"]];
+
+function openSheet(title) {
+  $("toast").classList.remove("on", "act");
+  $("shTitle").textContent = title;
+  $("sheet").classList.add("on"); $("sheetBg").classList.add("on");
+  document.documentElement.classList.add("noscroll");
+}
+function closeSheet() {
+  stopTimer();
+  if (SH.ctrl) { const c = SH.ctrl; SH.ctrl = null; c.abort(); }
+  if (RV && RV.objUrl) { const u = RV.objUrl; setTimeout(() => URL.revokeObjectURL(u), 500); }
+  RV = null; SH.locked = false;
+  $("sheet").classList.remove("on"); $("sheetBg").classList.remove("on");
+  document.documentElement.classList.remove("noscroll");
+}
+function setSheet(body, foot, locked) {
+  $("shBody").innerHTML = body;
+  $("shFoot").innerHTML = foot || "";
+  $("shFoot").style.display = foot ? "" : "none";
+  $("shBody").scrollTop = 0;
+  SH.locked = !!locked;
+}
+function stopTimer() { clearInterval(SH.timer); SH.timer = null; }
+const demoTag = () => (aiDemo() ? `<span class="tag">Démo</span>` : "");
+
+/* -- entrées -- */
+function onPhotoPicked(ev) {
+  const f = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!f) return;
+  if (!aiReady()) return sheetNoKey();
+  if (f.type && !f.type.startsWith("image/")) return toast("Ce fichier n'est pas une image");
+  RV = { mode: "new", src: "photo", file: f, objUrl: URL.createObjectURL(f) };
+  RV.thumbP = Promise.resolve().then(() => AI.makeThumb(f, 160)).catch(() => null);
+  openSheet("Photo du plat");
+  analyse("");
+}
+$("camInput").addEventListener("change", onPhotoPicked);
+$("libInput").addEventListener("change", onPhotoPicked);
+["photoBtn", "libBtn"].forEach((id) => $(id).addEventListener("click", (ev) => {
+  if (!aiReady()) { ev.preventDefault(); sheetNoKey(); }
+}));
+$("descBtn").onclick = () => sheetDescribe();
+
+function sheetNoKey() {
+  RV = null;
+  openSheet("Analyse photo");
+  const ok = aiOk();
+  setSheet(`<div class="nokey"><div class="big">📷</div>
+      <p><b>${ok ? "Active l'analyse de tes plats" : "Module IA indisponible"}</b></p>
+      <p class="muted small">${ok
+        ? "Prends ton plat en photo et l'IA (Groq) estime les calories. Ajoute d'abord ta clé API Groq dans le Profil : c'est gratuit à créer et ça ne se fait qu'une fois."
+        : "Le fichier ai.js n'a pas pu se charger. Vérifie ta connexion puis relance l'app."}</p></div>`,
+    `${ok ? `<button class="primary" id="nkGo">Ajouter ma clé Groq</button>` : ""}<button id="nkManual" style="margin-top:8px">Saisir à la main</button>`);
+}
+function sheetDescribe() {
+  if (!aiReady()) return sheetNoKey();
+  RV = { mode: "new", src: "text", text: "" };
+  openSheet("Décrire le plat");
+  setSheet(`<p class="small muted" style="margin:0 0 10px">Écris ce qu'il y a dans ton assiette, avec les quantités si tu les connais. L'IA fait le reste.</p>
+      <textarea id="dsText" rows="4" maxlength="600" placeholder="ex : 200 g de riz, 1 blanc de poulet, des haricots verts, 1 c. à soupe d'huile"></textarea>`,
+    `<button class="primary" id="dsGo" disabled>Analyser</button>`);
+  $("dsText").focus();
+}
+function goAiSettings() {
+  go("profil");
+  const card = $("aiCard");
+  card.scrollIntoView({ block: "start" });
+  card.classList.remove("flash"); void card.offsetWidth; card.classList.add("flash");
+  $("aiKey").focus({ preventScroll: true });
+}
+
+/* -- analyse -- */
+async function analyse(hint) {
+  if (!RV) return;
+  if (SH.ctrl) SH.ctrl.abort();
+  const ctrl = new AbortController();
+  SH.ctrl = ctrl;
+  const rv = RV;
+  rv.lastHint = hint || "";
+  const had = !!rv.items;
+  showLoading();
+  try {
+    let res;
+    if (rv.src === "photo") res = await AI.analyzePhoto(rv.file, { hint: hint || "", signal: ctrl.signal });
+    else res = await AI.analyzeText(hint ? `${rv.text}\n(Précision : ${hint})` : rv.text, { signal: ctrl.signal });
+    if (SH.ctrl !== ctrl || RV !== rv) return; // annulé / remplacé entre-temps
+    SH.ctrl = null;
+    rv.name = String((res && res.name) || "Plat").slice(0, 60);
+    rv.items = ((res && res.items) || [])
+      .filter((it) => it && Number(it.g) > 0 && Number.isFinite(Number(it.k100)))
+      .map((it) => ({ n: String(it.n || "Aliment"), g: Number(it.g), k100: Number(it.k100) }));
+    rv.factor = 1;
+    rv.conf = res && CONF_TXT[res.confidence] ? res.confidence : null;
+    rv.note = (res && res.note) || "";
+    rv.hint = hint || "";
+    showReview();
+  } catch (e) {
+    if (SH.ctrl !== ctrl || RV !== rv) return;
+    SH.ctrl = null;
+    if (e && e.name === "AbortError") { if (had) showReview(); else closeSheet(); return; }
+    showError(e, had);
+  }
+}
+function cancelAnalysis() {
+  const c = SH.ctrl; SH.ctrl = null;
+  if (c) c.abort();
+  if (RV && RV.items) showReview(); else closeSheet();
+}
+function showLoading() {
+  const top = RV.src === "photo"
+    ? `<div class="hero scan"><img src="${RV.objUrl}" alt="Ton plat">${demoTag()}</div>`
+    : `<div class="quote">« ${esc(RV.text)} »</div>`;
+  $("shTitle").textContent = RV.src === "photo" ? "Photo du plat" : "Décrire le plat";
+  setSheet(`${top}
+      <div class="load-t" id="ldT" aria-live="polite">${LOAD_MSG[0][1]}</div>
+      <div class="load-s"><span id="ldS">0 s</span> · en général 5 à 15 secondes</div>
+      <div class="prog"><i></i></div>`,
+    `<button id="shCancel">Annuler</button>`, true);
+  const t0 = Date.now();
+  stopTimer();
+  SH.timer = setInterval(() => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    const el = $("ldS"); if (!el) return stopTimer();
+    el.textContent = `${s} s`;
+    const m = LOAD_MSG.filter(([t]) => s >= t).pop()[1];
+    if ($("ldT").textContent !== m) $("ldT").textContent = m;
+  }, 500);
+}
+// erreurs qui se règlent dans le Profil (codes fournis par ai.js ; repli sur le texte si absent)
+const SETTINGS_ERR = ["no_key", "invalid_key", "forbidden", "model_not_found", "no_vision"];
+function showError(e, had) {
+  stopTimer();
+  const msg = (e && e.message) || "Analyse impossible. Réessaie.";
+  const keyIssue = e && e.code ? SETTINGS_ERR.includes(e.code) : /clé|modèle/i.test(msg);
+  setSheet(`${RV.src === "photo" ? `<div class="hero dim"><img src="${RV.objUrl}" alt=""></div>` : ""}
+      <div class="status bad" style="margin-top:0">${esc(msg)}</div>
+      <div class="btncol">
+        ${keyIssue ? `<button class="primary" id="erKey">Vérifier mes réglages Groq</button>` : `<button class="primary" id="erRetry">Réessayer</button>`}
+        ${had ? `<button id="erBack">Revenir au résultat précédent</button>` : ""}
+        ${RV.src === "photo" ? `<button id="erText">Décrire le plat à la place</button>` : ""}
+        <button id="erManual">Saisir aliment par aliment</button>
+      </div>`, "");
+}
+
+/* -- vérification -- */
+const gTxt = (g) => String(Math.round(g * 10) / 10).replace(".", ",");
+function rvFinalItems() {
+  return RV.items.map((it) => ({ n: it.n, g: Math.round(it.g * RV.factor * 10) / 10, k100: it.k100 })).filter((it) => it.g > 0);
+}
+function showReview() {
+  stopTimer();
+  const edit = RV.mode === "edit";
+  $("shTitle").textContent = edit ? "Modifier le plat" : "Vérifie ton plat";
+  // textarea qui grandit : les noms de plats de l'IA sont souvent longs
+  const nameIn = `<textarea id="rvName" class="tname" rows="1" placeholder="Nom du plat" maxlength="60" autocomplete="off" aria-label="Nom du plat">${esc(RV.name || "")}</textarea>`;
+  const head = RV.src === "photo"
+    ? `<div class="hero"><img src="${RV.objUrl}" alt="Ton plat">${demoTag()}</div>${nameIn}`
+    : `<div class="mini">${thumbHtml(RV.photo)}<div style="flex:1;min-width:0">${nameIn}</div></div>`;
+  setSheet(`${head}
+      <div class="tot"><b id="rvK">0</b><span class="u">kcal</span>${RV.conf ? `<span class="conf ${RV.conf}">${CONF_TXT[RV.conf]}</span>` : ""}</div>
+      ${RV.note ? `<p class="note">${esc(RV.note)}</p>` : ""}
+      <div class="lbl">Tu en as mangé</div>
+      <div class="seg" id="rvSeg" role="group" aria-label="Portion mangée">${PORTIONS.map(([f, t]) => `<button type="button" data-f="${f}">${t}</button>`).join("")}</div>
+      <details class="ings" id="rvIngs"><summary><span>Ingrédients <span class="muted" id="rvN"></span></span><span class="chev" aria-hidden="true">›</span></summary>
+        <div class="ing-list" id="rvList"></div>
+        <div class="search ing-add"><input id="rvAdd" placeholder="+ Ajouter un aliment (ex : pain)" autocomplete="off" autocorrect="off"><div class="sugg inline" id="rvSugg"></div></div>
+      </details>
+      ${RV.src !== "plat" ? `<div class="lbl">Pas tout à fait ça ?</div>
+      <div class="re"><input id="rvHint" placeholder="Précise : sans sauce, 2 œufs…" value="${esc(RV.hint || "")}" maxlength="200" autocomplete="off"><button type="button" id="rvRe">Ré-analyser</button></div>` : ""}
+      ${edit ? `<button type="button" class="ghost danger" id="rvDel" style="width:100%;margin-top:16px">Supprimer ce plat</button>` : ""}`,
+    `<button class="primary" id="rvOk">${edit ? "Enregistrer" : "Ajouter au repas"}</button>`, true);
+  renderRvItems();
+  fitName();
+}
+function fitName() {
+  const t = $("rvName"); if (!t) return;
+  t.style.height = "auto"; t.style.height = t.scrollHeight + 2 + "px";
+}
+function renderRvItems() {
+  const f = RV.factor;
+  $("rvN").textContent = `(${RV.items.length})`;
+  $("rvList").innerHTML = RV.items.map((it, i) => `
+    <div class="ing-r">
+      <div class="in">${esc(it.n)}<small>${fmt(it.k100)} kcal/100 g</small></div>
+      <input inputmode="decimal" data-gi="${i}" value="${gTxt(it.g * f)}" aria-label="Grammes : ${esc(it.n)}"><span class="gu">g</span>
+      <b class="ik"><span data-ki="${i}"></span><small>kcal</small></b>
+      <button type="button" data-rm="${i}" aria-label="Retirer ${esc(it.n)}">✕</button>
+    </div>`).join("") || `<div class="empty">Aucun ingrédient : ajoute-en un ci-dessous.</div>`;
+  $("rvSeg").querySelectorAll("button").forEach((b) => b.classList.toggle("on", +b.dataset.f === f));
+  updRvTotal();
+}
+function updRvTotal() {
+  const f = RV.factor;
+  RV.items.forEach((it, i) => {
+    const el = $("rvList").querySelector(`[data-ki="${i}"]`);
+    if (el) el.textContent = fmt(kcalOf({ g: it.g * f, k100: it.k100 }));
+  });
+  const fin = rvFinalItems();
+  $("rvK").textContent = fmt(kcalSum(fin));
+  $("rvOk").disabled = !fin.length;
+}
+function rvSuggest() {
+  const q = $("rvAdd").value.trim();
+  const list = q ? searchFoods(q, 8) : [];
+  const box = $("rvSugg");
+  box._list = list;
+  box.innerHTML = list.map((f, i) => `<div data-sg="${i}" role="button">${esc(f.n)}<span>${fmt(f.k)} kcal/100 g</span></div>`).join("");
+}
+async function rvSubmit() {
+  const items = rvFinalItems(); if (!items.length) return;
+  const rv = RV;
+  const name = (rv.name || "").trim() || "Plat";
+  if (rv.mode === "edit") {
+    rv.entry.n = name; rv.entry.items = items;
+    save(); closeSheet(); renderMeal(); renderBudget();
+    toast("Plat modifié");
+    return;
+  }
+  $("rvOk").disabled = true;
+  const photo = rv.src === "photo" ? okPhoto(await rv.thumbP) : null;
+  if (RV !== rv) return;
+  closeSheet();
+  addPlat({ type: "plat", n: name, photo, items, at: Date.now() });
+}
+function editPlat(foods, e) {
+  RV = { mode: "edit", src: "plat", entry: e, foods, photo: e.photo, name: e.n, items: e.items.map((it) => ({ n: it.n, g: Number(it.g) || 0, k100: Number(it.k100) || 0 })), factor: 1, conf: null, note: "" };
+  openSheet("Modifier le plat");
+  showReview();
+  $("rvIngs").open = true;
+}
+
+/* -- événements de la feuille -- */
+$("sheetBg").addEventListener("click", () => { if (!SH.locked) closeSheet(); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && $("sheet").classList.contains("on")) { if (SH.ctrl) cancelAnalysis(); else closeSheet(); } });
+$("sheet").addEventListener("click", (ev) => {
+  const sg = ev.target.closest("[data-sg]");
+  if (sg) {
+    const f = $("rvSugg")._list[+sg.dataset.sg]; if (!f) return;
+    RV.items.push({ n: f.n, g: (f.p || 100) / RV.factor, k100: f.k });
+    $("rvAdd").value = ""; rvSuggest(); renderRvItems();
+    return;
+  }
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.dataset.f) { RV.factor = +b.dataset.f; renderRvItems(); return; }
+  if (b.dataset.rm) { RV.items.splice(+b.dataset.rm, 1); renderRvItems(); return; }
+  switch (b.id) {
+    case "shClose": if (SH.ctrl) cancelAnalysis(); else closeSheet(); break;
+    case "shCancel": cancelAnalysis(); break;
+    case "rvOk": rvSubmit(); break;
+    case "rvRe": analyse($("rvHint").value.trim()); break;
+    case "rvDel": { const { foods, entry } = RV; closeSheet(); removeEntry(foods, entry, entry.n); break; }
+    case "erRetry": analyse(RV.lastHint); break;
+    case "erBack": showReview(); break;
+    case "erText": closeSheet(); sheetDescribe(); break;
+    case "erKey": case "nkGo": closeSheet(); goAiSettings(); break;
+    case "erManual": case "nkManual": closeSheet(); go("jour"); openManual(true); break;
+    case "dsGo": { const t = $("dsText").value.trim(); if (t.length < 3) return; RV.text = t; analyse(""); break; }
+  }
+});
+$("sheet").addEventListener("input", (ev) => {
+  const t = ev.target;
+  if (t.id === "rvName") {
+    if (/\n/.test(t.value)) t.value = t.value.replace(/\s*\n\s*/g, " ");
+    RV.name = t.value; fitName();
+  }
+  else if (t.id === "rvAdd") rvSuggest();
+  else if (t.id === "dsText") $("dsGo").disabled = t.value.trim().length < 3;
+  else if (t.dataset.gi != null) {
+    const v = num(t.value), it = RV.items[+t.dataset.gi];
+    if (it) { it.g = v != null && v >= 0 ? v / RV.factor : 0; updRvTotal(); }
+  }
+});
+$("sheet").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter") return;
+  if (ev.target.id === "rvHint") { ev.preventDefault(); analyse(ev.target.value.trim()); }
+  else if (ev.target.id === "rvName" || ev.target.dataset.gi != null) { ev.preventDefault(); ev.target.blur(); }
+});
 
 /* ================= MOIS ================= */
 function monthData(ym) {
@@ -345,14 +787,21 @@ function renderMonth() {
   renderChart(data);
 
   const rows = data.filter((x) => x.d && (x.tracked || x.d.steps || x.d.sportH || x.d.weight)).reverse();
+  // journal photo : la miniature du plat du jour devant chaque ligne (si le mois contient des photos)
+  const photoOf = (x) => (x.d.foods.find((e) => isPlat(e) && okPhoto(e.photo)) || {}).photo;
+  const withPhotos = rows.some(photoOf);
   $("monthList").innerHTML = rows.length ? rows.map((x) => {
     const over = x.c && x.tracked && x.c.eaten > x.c.limit;
     const bits = [];
+    const plats = x.d.foods.filter(isPlat).map((e) => e.n);
+    if (plats.length) bits.push(esc(plats.join(", ")));
     if (x.d.steps) bits.push(`${fmt(x.d.steps)} pas`);
     if (x.d.sportH) bits.push(`${fmt1(x.d.sportH)} h ${SPORT_NAME[x.d.sportType || "muscu"]}`);
     if (x.d.weight) bits.push(`${fmt1(x.d.weight)} kg`);
     const dl = parseIso(x.k).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
+    const ph = photoOf(x);
     return `<div class="it daylink" data-day="${x.k}">
+      ${withPhotos ? (ph ? `<img class="mthumb" src="${ph}" alt="">` : `<span class="mthumb"></span>`) : ""}
       <div class="n"><div>${dl}</div><div class="small muted">${bits.join(" · ") || "—"}</div></div>
       <div class="v" style="color:${over ? "var(--bad)" : "inherit"}">${x.tracked ? fmt(x.c.eaten) : "–"}${x.c ? ` <span class="small muted">/ ${fmt(x.c.limit)}</span>` : ""}</div>
     </div>`;
@@ -447,7 +896,15 @@ function renderProfile() {
   const set = (id, v) => ($(id).value = v == null ? "" : String(v).replace(".", ","));
   set("pAge", p.age); $("pSex").value = p.sex; set("pWeight", p.weight); set("pHeight", p.height);
   $("pAct").value = String(p.act); set("pLoss", p.loss); set("pGoal", p.goal); $("pEatBack").checked = !!p.eatBack;
-  renderCalc();
+  renderCalc(); renderAi(); renderStore();
+}
+function renderStore() {
+  let size = 0, photos = 0;
+  try { size = (localStorage.getItem(KEY) || "").length; } catch (e) {}
+  for (const d of Object.values(S.days)) photos += d.foods.filter((e) => isPlat(e) && e.photo).length;
+  const ko = size / 1024;
+  $("storeInfo").textContent = `Espace utilisé : ${ko >= 1024 ? fmt1(ko / 1024) + " Mo" : fmt(Math.max(1, ko)) + " Ko"} sur ≈ 5 Mo` +
+    (photos ? ` (${photos} photo${photos > 1 ? "s" : ""} de plats)` : "") + ".";
 }
 function renderCalc() {
   const card = $("calcCard");
@@ -485,6 +942,52 @@ $("saveProfile").onclick = () => {
   save(); renderCalc(); toast("Profil enregistré");
 };
 
+/* ---- IA photo (Groq) : réglages, stockés à part par ai.js (jamais exportés) ---- */
+function aiStatus(msg, cls) {
+  const el = $("aiStatus");
+  el.style.display = msg ? "block" : "none";
+  el.className = "status " + (cls || "ok");
+  el.textContent = msg || "";
+}
+function renderAi() {
+  const dis = !aiOk();
+  ["aiKey", "aiModel", "aiSave", "aiTest", "aiShow"].forEach((id) => ($(id).disabled = dis));
+  if (dis) { aiStatus("Le module IA (ai.js) n'a pas pu se charger. Vérifie ta connexion puis relance l'app.", "warn"); return; }
+  const s = AI.getSettings() || {};
+  if (document.activeElement !== $("aiKey")) $("aiKey").value = s.key || "";
+  $("aiModel").placeholder = AI.DEFAULT_MODEL;
+  if (document.activeElement !== $("aiModel")) $("aiModel").value = s.model || AI.DEFAULT_MODEL;
+}
+function saveAi() {
+  const model = $("aiModel").value.trim();
+  // modèle par défaut => on stocke "" pour suivre les futures mises à jour du modèle par défaut
+  AI.setSettings({ key: $("aiKey").value.trim(), model: model === AI.DEFAULT_MODEL ? "" : model });
+  updPhotoSub();
+}
+$("aiShow").onclick = () => {
+  const show = $("aiKey").type === "password";
+  $("aiKey").type = show ? "text" : "password";
+  $("aiShow").textContent = show ? "Masquer" : "Afficher";
+};
+$("aiSave").onclick = () => {
+  saveAi();
+  if (!AI.hasKey()) aiStatus("Clé effacée : l'analyse photo est désactivée.", "warn");
+  else if (AI.isDemo()) aiStatus("Mode démo activé : les analyses renvoient un plat d'exemple, sans réseau.", "ok");
+  else aiStatus("Clé enregistrée. Appuie sur « Tester » pour vérifier qu'elle marche.", "ok");
+};
+$("aiTest").onclick = async () => {
+  saveAi();
+  if (!AI.hasKey()) return aiStatus("Colle d'abord ta clé Groq (elle commence par gsk_).", "warn");
+  const b = $("aiTest");
+  b.disabled = true; b.textContent = "Test…";
+  aiStatus("Test en cours…", "ok");
+  let r;
+  try { r = await AI.testKey(); } catch (e) { r = { ok: false, error: (e && e.message) || "Test impossible." }; }
+  b.disabled = false; b.textContent = "Tester";
+  if (r && r.ok) aiStatus(`✓ Ça marche${AI.isDemo() ? " (mode démo)" : ""}. Modèle : ${r.model || AI.getSettings().model || AI.DEFAULT_MODEL}.`, "ok");
+  else aiStatus(`✕ ${(r && r.error) || "La clé ne fonctionne pas."}`, "bad");
+};
+
 /* ---- sauvegarde ---- */
 $("exportBtn").onclick = async () => {
   const name = `suivi-calories-${today()}.json`;
@@ -499,14 +1002,14 @@ $("exportBtn").onclick = async () => {
 $("importBtn").onclick = () => $("importFile").click();
 $("importFile").onchange = async (ev) => {
   const f = ev.target.files[0]; if (!f) return;
+  ev.target.value = "";
   try {
     const d = JSON.parse(await f.text());
-    if (!d || typeof d.days !== "object") throw new Error();
+    if (!d || !d.days || typeof d.days !== "object") throw new Error();
     if (!confirm("Remplacer toutes les données actuelles par ce fichier ?")) return;
-    S = { profile: null, days: {}, custom: [], ...d }; save();
+    S = sanitize(d); openPlats.clear(); save();
     toast("Données importées"); renderProfile();
   } catch (e) { toast("Fichier invalide"); }
-  ev.target.value = "";
 };
 
 /* ---------- démarrage ---------- */

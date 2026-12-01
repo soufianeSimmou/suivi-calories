@@ -951,17 +951,14 @@ function aiStatus(msg, cls) {
 }
 function renderAi() {
   const dis = !aiOk();
-  ["aiKey", "aiModel", "aiSave", "aiTest", "aiShow"].forEach((id) => ($(id).disabled = dis));
+  ["aiKey", "aiSave", "aiTest", "aiShow"].forEach((id) => ($(id).disabled = dis));
   if (dis) { aiStatus("Le module IA (ai.js) n'a pas pu se charger. Vérifie ta connexion puis relance l'app.", "warn"); return; }
   const s = AI.getSettings() || {};
   if (document.activeElement !== $("aiKey")) $("aiKey").value = s.key || "";
-  $("aiModel").placeholder = AI.DEFAULT_MODEL;
-  if (document.activeElement !== $("aiModel")) $("aiModel").value = s.model || AI.DEFAULT_MODEL;
 }
+// le modèle est fixé dans ai.js (pas de réglage) : on n'enregistre que la clé
 function saveAi() {
-  const model = $("aiModel").value.trim();
-  // modèle par défaut => on stocke "" pour suivre les futures mises à jour du modèle par défaut
-  AI.setSettings({ key: $("aiKey").value.trim(), model: model === AI.DEFAULT_MODEL ? "" : model });
+  AI.setSettings({ key: $("aiKey").value.trim() });
   updPhotoSub();
 }
 $("aiShow").onclick = () => {
@@ -984,7 +981,7 @@ $("aiTest").onclick = async () => {
   let r;
   try { r = await AI.testKey(); } catch (e) { r = { ok: false, error: (e && e.message) || "Test impossible." }; }
   b.disabled = false; b.textContent = "Tester";
-  if (r && r.ok) aiStatus(`✓ Ça marche${AI.isDemo() ? " (mode démo)" : ""}. Modèle : ${r.model || AI.getSettings().model || AI.DEFAULT_MODEL}.`, "ok");
+  if (r && r.ok) aiStatus(`✓ Ça marche${AI.isDemo() ? " (mode démo)" : ""}.`, "ok");
   else aiStatus(`✕ ${(r && r.error) || "La clé ne fonctionne pas."}`, "bad");
 };
 

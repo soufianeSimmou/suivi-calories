@@ -68,7 +68,7 @@
 
   function getSettings() {
     const o = readStore();
-    return { key: cleanKey(o.key), model: cleanModel(o.model) || DEFAULT_MODEL };
+    return { key: cleanKey(o.key), model: DEFAULT_MODEL }; // modèle fixé dans le code, pas réglable
   }
   // model vide/absent => modèle par défaut ; key absente => clé actuelle conservée
   function setSettings(s) {
@@ -157,7 +157,7 @@
     else if (status === 403)
       info.error = E("Groq refuse l'accès avec cette clé (compte restreint ou désactivé). Vérifie ton compte sur console.groq.com.", "forbidden");
     else if (status === 404 || code === "model_not_found" || /model.*(does not exist|not found|decommissioned)/i.test(raw))
-      info.error = E(`Le modèle « ${model} » n'existe pas ou n'est pas accessible avec ta clé. Laisse le champ « modèle » vide pour utiliser ${DEFAULT_MODEL}.`, "model_not_found");
+      info.error = E(`Le modèle IA « ${model} » n'est plus disponible chez Groq : l'app doit être mise à jour.`, "model_not_found");
     else if (status === 402 || /insufficient|billing|credit|balance/i.test(code))
       info.error = E("Crédit Groq épuisé ou paiement requis. Vérifie ton compte sur console.groq.com/settings/billing.", "quota");
     else if (status === 429 || code === "rate_limit_exceeded") {
@@ -174,7 +174,7 @@
       info.error = E(`Groq a refusé un réglage de la demande (${clip(raw, 140)}).`, "bad_param");
     // modèle texte seul à qui on envoie une photo (Groq répond « messages[0].content must be a string »)
     else if (/content must be a string/i.test(raw) || (/image|vision|multimodal/i.test(raw) && /(not support|unsupported|does not accept|only text|text-only)/i.test(raw)))
-      info.error = E(`Le modèle « ${model} » ne sait pas lire les photos. Laisse le champ « modèle » vide pour utiliser ${DEFAULT_MODEL}.`, "no_vision");
+      info.error = E(`Le modèle IA « ${model} » ne sait plus lire les photos : l'app doit être mise à jour.`, "no_vision");
     else if (/image/i.test(low) && /(size|large|resolution|pixel|decode|invalid|format|corrupt)/i.test(low))
       info.error = E("Groq n'a pas pu lire cette photo. Réessaie avec une autre photo (JPEG ou PNG).", "bad_image");
     else
@@ -685,9 +685,7 @@ ${RULES}`;
       if (list.length && (!m || m.active === false)) {
         return {
           ok: false,
-          error: st.model === DEFAULT_MODEL
-            ? `Clé valide, mais le modèle « ${st.model} » n'est plus proposé par Groq. Indique un autre modèle capable de lire les photos (console.groq.com/docs/vision).`
-            : `Clé valide, mais le modèle « ${st.model} » n'est pas disponible. Laisse le champ « modèle » vide pour utiliser ${DEFAULT_MODEL}.`,
+          error: `Clé valide, mais le modèle IA « ${st.model} » n'est plus proposé par Groq : l'app doit être mise à jour.`,
         };
       }
       return { ok: true, model: st.model };

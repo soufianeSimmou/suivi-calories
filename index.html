@@ -243,6 +243,16 @@ details.ings[open] summary .chev{transform:rotate(90deg)}
 .re input{flex:1;min-width:0}
 .re button{flex:0 0 auto;font-weight:600;color:var(--blue)}
 .btncol{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+/* cartes de rappel (pesée du matin, dimanche, recalage) */
+.nudge{border:1px solid color-mix(in srgb,var(--blue) 35%,transparent)}
+.mh{display:flex;gap:12px;align-items:flex-start}
+.mh .mi{font-size:26px;line-height:1.1}
+.mh.sep{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+button.lnk{padding:8px 0 0;font-size:14px}
+.h2sub{text-transform:none;letter-spacing:0;font-weight:500}
+.ldot{display:inline-block;width:9px!important;height:9px!important;border-radius:50%!important;background:var(--muted);margin-right:5px}
+.wlbl{font-size:11px;font-weight:700;fill:var(--text)}
+.tile em{font-style:normal;display:block;font-size:12px;color:var(--muted);margin-top:2px}
 /* préparation : photos du repas + précision */
 .shots{display:flex;gap:8px;margin-bottom:6px}
 .shots .sh{position:relative;flex:1 1 0;min-width:0;height:150px;border-radius:16px;overflow:hidden;background:var(--card2)}
@@ -290,6 +300,9 @@ a{color:var(--blue)}
     <p class="muted small">Commence par remplir ton profil (âge, poids, taille, objectif du mois) pour que je calcule ta limite de calories.</p>
     <button class="primary" onclick="go('profil')">Remplir mon profil</button>
   </div>
+
+  <div class="card nudge" id="morningCard" style="display:none"></div>
+  <div class="card nudge" id="calibCard" style="display:none"></div>
 
   <div class="card" id="budgetCard">
     <div class="ringwrap">
@@ -379,6 +392,17 @@ a{color:var(--blue)}
     </div>
     <div class="small muted" id="actDetail"></div>
   </div>
+
+  <div class="card" id="bodyCard">
+    <h2>Mesures du corps <span class="h2sub">· chaque dimanche</span></h2>
+    <div class="row">
+      <div class="field"><label for="bWaist">Tour de taille (cm)</label><input id="bWaist" inputmode="decimal" placeholder="ex : 98"></div>
+      <div class="field"><label for="bFat">Masse grasse (%)</label><input id="bFat" inputmode="decimal" placeholder="ex : 24,5"></div>
+    </div>
+    <div class="field"><label for="bMuscle">Masse musculaire (kg, facultatif)</label><input id="bMuscle" inputmode="decimal" placeholder="ex : 65"></div>
+    <p class="small muted" style="margin:0">Tour de taille : mètre ruban au niveau du nombril, le matin, ventre relâché.
+      Masse grasse et muscle : balance Basic-Fit, toujours dans les mêmes conditions (même heure, avant le sport). Regarde l'évolution, pas le chiffre exact.</p>
+  </div>
 </section>
 
 <!-- ============ MOIS ============ -->
@@ -401,6 +425,23 @@ a{color:var(--blue)}
     <div class="tile"><b id="mAvg">–</b><span>kcal / jour en moyenne</span></div>
     <div class="tile"><b id="mSteps">–</b><span>pas / jour en moyenne</span></div>
     <div class="tile"><b id="mSport">–</b><span>heures de sport</span></div>
+  </div>
+  <div class="card" id="wCard">
+    <h2>Poids</h2>
+    <div class="kv"><span class="muted">Poids tendance (lissé)</span><b id="wTrend">–</b></div>
+    <div class="kv"><span class="muted">Rythme (3 semaines)</span><b id="wRate">–</b></div>
+    <div class="kv" id="wBurnRow" style="display:none"><span class="muted">Ta vraie dépense</span><b id="wBurn">–</b></div>
+    <div class="chart" style="margin-top:8px"><svg id="wSvg" role="img" aria-label="Pesées et tendance du poids sur le mois"></svg><div class="tip" id="wTip"></div></div>
+    <div class="legend" id="wLegend">
+      <span><i class="ldot"></i>Pesée du matin</span>
+      <span><i style="background:var(--accent);height:3px;vertical-align:3px"></i>Tendance (le vrai poids)</span>
+    </div>
+    <div class="empty" id="wEmpty" style="display:none">Pas encore de pesée ce mois-ci.</div>
+  </div>
+  <div class="card" id="bCard" style="display:none">
+    <h2>Corps</h2>
+    <div class="grid" id="bTiles"></div>
+    <div class="list" id="bList" style="margin-top:6px"></div>
   </div>
   <div class="card">
     <h2>Calories par jour</h2>
@@ -472,6 +513,10 @@ a{color:var(--blue)}
     <div class="kv"><span class="muted">Limite max / jour</span><b id="cLimit">–</b></div>
     <div class="status" id="cWarn" style="display:none"></div>
     <p class="small muted">Formule Mifflin-St Jeor. 1 kg de graisse ≈ 7 700 kcal. Pas : ≈ 0,0005 kcal × poids par pas au-delà de 3 000 pas. Sport : MET musculation 5, cardio 7, HIIT 9. Ce sont des estimations.</p>
+  </div>
+  <div class="card" id="burnCard">
+    <h2>Ma vraie dépense</h2>
+    <div id="burnBody"></div>
   </div>
   <div class="card" id="aiCard">
     <h2>IA photo (Groq)</h2>

@@ -194,7 +194,10 @@ function rawCalc(k) {
   const d = day(k);
   const w = weightAt(k);
   const bmr = 10 * w + 6.25 * p.height - 5 * p.age + (p.sex === "h" ? 5 : -161);
-  const maint = bmr * p.act;
+  const maintF = bmr * p.act; // dépense de maintien selon la formule
+  // recalage sur la vraie dépense mesurée (pesées + repas), appliqué à partir du jour où il a été accepté
+  const calibOff = p.calib && k >= p.calib.from ? p.calib.off : 0;
+  const maint = maintF + calibOff;
   const [y, m] = k.split("-").map(Number);
   const daysInMonth = new Date(y, m, 0).getDate();
   const deficit = ((p.loss || 0) * 7700) / daysInMonth;
@@ -205,7 +208,119 @@ function rawCalc(k) {
   const limit = baseLimit + (p.eatBack ? act : 0);
   const eaten = kcalSum(d.foods);
   const burned = maint + act; // dépense totale estimée de la journée
-  return { w, bmr, maint, deficit, stepsK, sportK, act, baseLimit, limit, eaten, burned };
+  return { w, bmr, maintF, calibOff, maint, deficit, stepsK, sportK, act, baseLimit, limit, eaten, burned };
+}
+
+/* ================= CORPS : tendance du poids, vraie dépense, mesures ================= */
+const KG_KCAL = 7700;
+const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
+const dayNum = (k) => Math.round(parseIso(k).getTime() / 86400000); // n° de jour (Math.round absorbe le changement d'heure)
+const weighIns = () => Object.keys(S.days).filter((k) => S.days[k].weight).sort().map((k) => ({ k, w: S.days[k].weight }));
+// tendance lissée : gomme l'eau, le sel, la digestion — c'est elle qu'il faut regarder, pas la pesée du jour.
+// Lissage de Holt (niveau + pente) : contrairement à une simple moyenne, il n'a pas de retard quand on maigrit
+// régulièrement. Tient compte des jours sans pesée.
+function weightTrend() {
+  if (carryCache._trend) return carryCache._trend;
+  const A = 0.25, B = 0.08, t = {};
+  let lvl = null, slope = 0, px = 0;
+  for (const { k, w } of weighIns()) {
+    const x = dayNum(k);
+    if (lvl == null) lvl = w;
+    else {
+      const dt = Math.max(1, x - px), pred = lvl + slope * dt, nl = pred + A * (w - pred);
+      slope += B * ((nl - lvl) / dt - slope);
+      lvl = nl;
+    }
+    px = x; t[k] = lvl;
+  }
+  return (carryCache._trend = t);
+}
+function trendAt(k) {
+  const t = weightTrend();
+  let best = null, bk = "";
+  for (const d in t) if (d <= k && d > bk) { bk = d; best = t[d]; }
+  return best;
+}
+// droite des moindres carrés : pente (par jour) + son incertitude
+function linReg(pts) {
+  const n = pts.length;
+  if (n < 3) return null;
+  const mx = mean(pts.map((p) => p.x)), my = mean(pts.map((p) => p.y));
+  let sxx = 0, sxy = 0;
+  for (const p of pts) { sxx += (p.x - mx) ** 2; sxy += (p.x - mx) * (p.y - my); }
+  if (!sxx) return null;
+  const slope = sxy / sxx, b = my - slope * mx;
+  const sse = pts.reduce((s, p) => s + (p.y - (b + slope * p.x)) ** 2, 0);
+  return { slope, se: Math.sqrt(sse / (n - 2) / sxx), n };
+}
+// rythme réel : kg par semaine sur les 3 dernières semaines de pesées
+function weightRate(endK) {
+  const from = addDays(endK, -20);
+  const pts = weighIns().filter((p) => p.k >= from && p.k <= endK).map((p) => ({ x: dayNum(p.k), y: p.w }));
+  if (pts.length < 5 || pts[pts.length - 1].x - pts[0].x < 7) return null;
+  const r = linReg(pts);
+  return r && { perWeek: r.slope * 7, n: pts.length };
+}
+
+/* ---- recalage : ce que ton corps brûle VRAIMENT ----
+   Sur les 4 dernières semaines : dépense réelle = moyenne mangée − (pente du poids × 7 700 kcal/kg).
+   La pesée d'un matin reflète les repas jusqu'à la veille : repas comptés du 1er matin pesé à la veille du dernier.
+   Corrige d'un coup les erreurs de la formule, des estimations de repas et des pas. */
+const CAL = { win: 28, minSpan: 14, minW: 8, minLog: 10, minCover: 0.7, maxErr: 300, maxOff: 500 };
+function realBurn() {
+  if (!S.profile) return null;
+  const ws = weighIns().filter((p) => p.k >= addDays(today(), -(CAL.win - 1)) && p.k <= today());
+  const out = { ok: false, nW: ws.length, span: 0, nL: 0, cover: 0 };
+  if (ws.length < 2) return out;
+  const a = ws[0].k, b = ws[ws.length - 1].k;
+  const days = [];
+  for (let k = a; k < b; k = addDays(k, 1)) days.push(k);
+  const logged = days.filter((k) => S.days[k] && S.days[k].foods.length);
+  Object.assign(out, { span: days.length, nL: logged.length, cover: days.length ? logged.length / days.length : 0, from: a, to: b });
+  if (ws.length < CAL.minW || days.length < CAL.minSpan || logged.length < CAL.minLog || out.cover < CAL.minCover) return out;
+  const reg = linReg(ws.map((p) => ({ x: dayNum(p.k), y: p.w })));
+  if (!reg) return out;
+  const rc = logged.map(rawCalc);
+  const avgIn = mean(rc.map((r) => r.eaten));
+  const pred = mean(rc.map((r) => r.maintF + r.act)); // dépense prévue par la formule (sans recalage)
+  const tdee = avgIn - reg.slope * KG_KCAL;
+  const rawOff = tdee - pred;
+  return Object.assign(out, {
+    ok: true, avgIn, pred, tdee, rawOff, perWeek: reg.slope * 7,
+    err: 1.96 * reg.se * KG_KCAL, // ≈ intervalle à 95 %
+    off: Math.round(Math.max(-CAL.maxOff, Math.min(CAL.maxOff, rawOff))),
+  });
+}
+const curCalibOff = () => (S.profile && S.profile.calib ? S.profile.calib.off : 0);
+function calibSuggestion() {
+  const r = realBurn();
+  if (!r || !r.ok || r.err > CAL.maxErr || Math.abs(r.off - curCalibOff()) < 100) return null;
+  return r;
+}
+// limite d'aujourd'hui si on appliquait ce recalage
+function limitWithCalib(off) {
+  const old = S.profile.calib;
+  S.profile.calib = { off, from: today() }; carryCache = {};
+  const l = calc(today()).limit;
+  S.profile.calib = old; carryCache = {};
+  if (!old) delete S.profile.calib;
+  return l;
+}
+function applyCalib(r) {
+  S.profile.calib = { off: r.off, from: today(), tdee: Math.round(r.tdee), days: r.span };
+  save();
+  toast("Limite ajustée sur ta vraie dépense");
+}
+const ui = () => (S.ui && typeof S.ui === "object" ? S.ui : (S.ui = {}));
+
+// enregistre la pesée d'un jour ; la plus récente devient le poids du profil
+function setWeight(k, w) {
+  const d = day(k, true);
+  d.weight = w && w > 20 && w < 400 ? Math.round(w * 10) / 10 : null;
+  if (d.weight && S.profile) {
+    const later = Object.entries(S.days).some(([x, v]) => x > k && v.weight);
+    if (!later) S.profile.weight = d.weight;
+  }
 }
 
 /* ---------- navigation ---------- */
@@ -387,7 +502,8 @@ function renderDay() {
   $("dayLabel").innerHTML = dayLabel(cur);
   $("nextDay").disabled = cur >= today();
   updPhotoSub();
-  renderBudget(); renderMeal(); renderActivity();
+  renderMorning(); renderCalibBanner();
+  renderBudget(); renderMeal(); renderActivity(); renderBody();
 }
 $("prevDay").onclick = () => { cur = addDays(cur, -1); renderDay(); };
 $("nextDay").onclick = () => { if (cur < today()) { cur = addDays(cur, 1); renderDay(); } };
@@ -397,17 +513,79 @@ function onActivity() {
   d.steps = num($("steps").value);
   d.sportH = num($("sportH").value);
   d.sportType = $("sportType").value;
-  const w = num($("dayWeight").value);
-  d.weight = w && w > 20 && w < 400 ? w : null;
-  // le poids le plus récent devient le poids du profil
-  if (d.weight && S.profile) {
-    const later = Object.entries(S.days).some(([k, v]) => k > cur && v.weight);
-    if (!later) S.profile.weight = d.weight;
-  }
-  save(); renderBudget();
+  setWeight(cur, num($("dayWeight").value));
+  save(); renderBudget(); renderMorning();
 }
 ["steps", "sportH", "dayWeight"].forEach((id) => $(id).addEventListener("input", onActivity));
 $("sportType").addEventListener("change", onActivity);
+
+/* ---- en haut de « Jour » : pesée du matin + rappel des mesures du dimanche ---- */
+function renderMorning() {
+  const el = $("morningCard");
+  const isToday = !!S.profile && cur === today();
+  const d = day(cur), u = ui();
+  const needW = isToday && !d.weight && u.weighSkip !== cur;
+  const sunday = isToday && parseIso(cur).getDay() === 0 && d.waist == null && d.fat == null && u.bodySkip !== cur;
+  const key = needW || sunday ? `${cur}|${needW}|${sunday}` : "";
+  if (el._key === key) return; // ne pas effacer ce qui est en train d'être tapé
+  el._key = key;
+  el.style.display = key ? "" : "none";
+  el.innerHTML = !key ? "" : (needW ? `
+    <div class="mh"><span class="mi" aria-hidden="true">⚖️</span><div><b>Pesée du matin</b>
+      <div class="small muted">Après les toilettes, avant de boire ou de manger, sans habits, même balance au même endroit.</div></div></div>
+    <div class="re" style="margin-top:10px"><input id="mwIn" inputmode="decimal" placeholder="Poids (kg)" autocomplete="off" aria-label="Poids ce matin en kg"><button type="button" id="mwOk">Noter</button></div>
+    <button type="button" class="ghost lnk" id="mwSkip">Pas aujourd'hui</button>` : "") +
+    (sunday ? `<div class="mh${needW ? " sep" : ""}"><span class="mi" aria-hidden="true">📏</span><div><b>Dimanche : mesures du corps</b>
+      <div class="small muted">Tour de taille au nombril + masse grasse de la balance Basic-Fit.</div></div></div>
+    <div class="row" style="margin-top:10px"><button type="button" class="primary" id="bdGo">Remplir</button><button type="button" id="bdSkip">Pas cette semaine</button></div>` : "");
+}
+function saveMorningWeight() {
+  const w = num($("mwIn").value);
+  if (!w || w < 20 || w > 400) { toast("Poids invalide"); return; }
+  setWeight(cur, w); save();
+  const t = trendAt(cur);
+  renderDay();
+  toast(`Pesée notée : ${fmt1(w)} kg` + (t != null && weighIns().length > 2 ? ` · tendance ${fmt1(t)} kg` : ""));
+}
+$("morningCard").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.id === "mwOk") saveMorningWeight();
+  else if (b.id === "mwSkip") { ui().weighSkip = cur; save(); renderMorning(); }
+  else if (b.id === "bdSkip") { ui().bodySkip = cur; save(); renderMorning(); }
+  else if (b.id === "bdGo") { $("bodyCard").scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => $("bWaist").focus({ preventScroll: true }), 350); }
+});
+$("morningCard").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target.id === "mwIn") { ev.preventDefault(); saveMorningWeight(); } });
+
+/* ---- bannière : la vraie dépense est mesurée, proposer d'ajuster la limite ---- */
+function renderCalibBanner() {
+  const el = $("calibCard");
+  const r = S.profile && cur === today() && !(ui().calibSnooze >= today()) ? calibSuggestion() : null;
+  el.style.display = r ? "" : "none";
+  if (!r) { el.innerHTML = ""; return; }
+  const l0 = calc(today()).limit, l1 = limitWithCalib(r.off);
+  el.innerHTML = `<div class="mh"><span class="mi" aria-hidden="true">📊</span><div><b>Ta vraie dépense est mesurée</b>
+      <div class="small muted">Sur ${r.span} jours (${r.nW} pesées, ${r.nL} repas notés), ton corps brûle ≈ <b>${fmt(r.tdee)} kcal/jour</b> (± ${fmt(r.err)}). La formule disait ${fmt(r.pred)}.</div></div></div>
+    <div class="small" style="margin:10px 0">Ta limite passerait de <b>${fmt(l0)}</b> à <b>${fmt(l1)} kcal</b>, en gardant le même objectif de perte.</div>
+    <div class="row"><button type="button" class="primary" id="clApply">Ajuster ma limite</button><button type="button" id="clLater">Plus tard</button></div>`;
+}
+$("calibCard").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.id === "clApply") { const r = calibSuggestion(); if (r) applyCalib(r); renderDay(); }
+  else if (b.id === "clLater") { ui().calibSnooze = addDays(today(), 6); save(); renderCalibBanner(); }
+});
+
+/* ---- mesures du corps (chaque dimanche : mètre ruban + balance Basic-Fit) ---- */
+const BODY = [["bWaist", "waist", 40, 200], ["bFat", "fat", 3, 70], ["bMuscle", "muscle", 15, 150]];
+function renderBody() {
+  const d = day(cur);
+  for (const [id, f] of BODY) if (document.activeElement !== $(id)) $(id).value = d[f] == null ? "" : String(d[f]).replace(".", ",");
+}
+function onBody() {
+  const d = day(cur, true);
+  for (const [id, f, lo, hi] of BODY) { const v = num($(id).value); d[f] = v != null && v >= lo && v <= hi ? v : null; }
+  save(); renderMorning();
+}
+BODY.forEach(([id]) => $(id).addEventListener("input", onBody));
 
 /* ---- ajout manuel (aliment par aliment, replié par défaut) ---- */
 function openManual(focus) {
@@ -884,6 +1062,8 @@ function renderMonth() {
   else $("mWeight").textContent = "pas encore de pesée";
 
   renderChart(data);
+  renderWeight(data);
+  renderBodyMonth();
 
   const rows = data.filter((x) => x.d && (x.tracked || x.d.steps || x.d.sportH || x.d.weight)).reverse();
   // journal photo : la miniature du plat du jour devant chaque ligne (si le mois contient des photos)
@@ -959,7 +1139,108 @@ function chartTip(ev) {
 $("chartSvg").addEventListener("pointermove", chartTip);
 $("chartSvg").addEventListener("pointerdown", chartTip);
 $("chartSvg").addEventListener("pointerleave", () => ($("tip").style.display = "none"));
-window.addEventListener("resize", () => { if ($("v-mois").classList.contains("on")) renderChart(monthData(curMonth)); });
+window.addEventListener("resize", () => { if ($("v-mois").classList.contains("on")) { const d = monthData(curMonth); renderChart(d); renderWeight(d); } });
+
+/* ---- poids du mois : pesées (points) + tendance lissée (ligne) ---- */
+function renderWeight(data) {
+  const ym = curMonth;
+  const end = ym === today().slice(0, 7) ? today() : `${ym}-${String(dim(ym)).padStart(2, "0")}`;
+  const tEnd = trendAt(end), rate = weightRate(end), rb = realBurn();
+  $("wTrend").textContent = tEnd != null ? `${fmt1(tEnd)} kg` : "–";
+  $("wRate").textContent = rate ? `${rate.perWeek <= 0 ? "−" : "+"}${fmt1(Math.abs(rate.perWeek))} kg/sem` : "pas assez de pesées";
+  $("wBurnRow").style.display = ym === today().slice(0, 7) && rb && rb.ok ? "" : "none";
+  if (rb && rb.ok) $("wBurn").textContent = `≈ ${fmt(rb.tdee)} kcal/j`;
+
+  const tr = weightTrend();
+  const pts = data.map((x, idx) => ({ idx, k: x.k, w: x.d && x.d.weight ? x.d.weight : null, t: tr[x.k] != null ? tr[x.k] : null }));
+  const has = pts.filter((p) => p.w != null);
+  const svg = $("wSvg");
+  $("wEmpty").style.display = has.length ? "none" : "";
+  svg.style.display = $("wLegend").style.display = has.length ? "" : "none";
+  svg._pts = has.length ? pts : null;
+  if (!has.length) return;
+
+  const W = svg.clientWidth || 340, H = 170, padL = 34, padR = 34, padB = 18, padT = 10;
+  const plotW = W - padL - padR, plotH = H - padB - padT;
+  const vals = has.flatMap((p) => [p.w, p.t]).filter((v) => v != null);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const mid = (lo + hi) / 2, half = Math.max(1, (hi - lo) / 2 + 0.3); // au moins 2 kg d'amplitude
+  lo = mid - half; hi = mid + half;
+  const yy = (v) => padT + plotH - ((v - lo) / (hi - lo)) * plotH;
+  const slot = plotW / data.length, xx = (i) => padL + (i + 0.5) * slot;
+  let s = "";
+  const step = hi - lo > 6 ? 2 : hi - lo > 3 ? 1 : 0.5;
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    s += `<line x1="${padL}" x2="${W - padR}" y1="${yy(v)}" y2="${yy(v)}" stroke="var(--line)" stroke-width="1"/>`;
+    s += `<text x="${padL - 5}" y="${yy(v) + 4}" text-anchor="end" font-size="10" fill="var(--muted)">${fmt1(v)}</text>`;
+  }
+  data.forEach((x, i) => { if (x.i === 1 || x.i % 5 === 0) s += `<text x="${xx(i)}" y="${H - 4}" text-anchor="middle" font-size="10" fill="var(--muted)">${x.i}</text>`; });
+  s += `<line id="wCross" x1="0" x2="0" y1="${padT}" y2="${padT + plotH}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3" style="display:none"/>`;
+  // tendance : ligne 2 px ; pesées : points 8 px entourés de la couleur de la carte
+  const tp = pts.filter((p) => p.t != null);
+  if (tp.length > 1) s += `<path d="${tp.map((p, i) => `${i ? "L" : "M"}${xx(p.idx).toFixed(1)},${yy(p.t).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+  for (const p of has) s += `<circle cx="${xx(p.idx)}" cy="${yy(p.w)}" r="4" fill="var(--muted)" stroke="var(--card)" stroke-width="2"/>`;
+  const last = tp[tp.length - 1];
+  if (last) s += `<text class="wlbl" x="${xx(last.idx) + 7}" y="${yy(last.t) + 4}">${fmt1(last.t)}</text>`;
+  s += `<rect class="whit" x="${padL}" y="0" width="${plotW}" height="${H - padB}" fill="transparent"/>`;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.innerHTML = s;
+  Object.assign(svg, { _slot: slot, _padL: padL, _xx: xx });
+}
+function weightTip(ev) {
+  const svg = $("wSvg"), tip = $("wTip"), cross = $("wCross");
+  if (!svg._pts || !cross) return;
+  const r = svg.getBoundingClientRect();
+  const x = ((ev.clientX - r.left) / r.width) * (svg.viewBox.baseVal.width || r.width);
+  const i = Math.max(0, Math.min(svg._pts.length - 1, Math.floor((x - svg._padL) / svg._slot)));
+  // point le plus proche qui a une pesée ou une tendance
+  let p = null;
+  for (let d = 0; d < svg._pts.length && !p; d++) p = [svg._pts[i - d], svg._pts[i + d]].find((q) => q && (q.w != null || q.t != null)) || null;
+  if (!p) return;
+  cross.setAttribute("x1", svg._xx(p.idx)); cross.setAttribute("x2", svg._xx(p.idx)); cross.style.display = "";
+  const dl = parseIso(p.k).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+  tip.innerHTML = `<b>${dl}</b>${p.w != null ? `<br>pesée ${fmt1(p.w)} kg` : ""}${p.t != null ? `<br>tendance ${fmt1(p.t)} kg` : ""}`;
+  tip.style.left = Math.min(r.width - 60, Math.max(60, (svg._xx(p.idx) / (svg.viewBox.baseVal.width || r.width)) * r.width)) + "px";
+  tip.style.top = "40px";
+  tip.style.display = "block";
+}
+$("wSvg").addEventListener("pointermove", weightTip);
+$("wSvg").addEventListener("pointerdown", weightTip);
+$("wSvg").addEventListener("pointerleave", () => { $("wTip").style.display = "none"; const c = $("wCross"); if (c) c.style.display = "none"; });
+
+/* ---- corps : dernières mesures du dimanche (taille, masse grasse, muscle) ---- */
+function renderBodyMonth() {
+  const ms = Object.keys(S.days).sort().filter((k) => { const d = S.days[k]; return d.waist != null || d.fat != null || d.muscle != null; });
+  $("bCard").style.display = ms.length ? "" : "none";
+  if (!ms.length) return;
+  const first = (f) => ms.find((k) => S.days[k][f] != null), lastK = (f) => [...ms].reverse().find((k) => S.days[k][f] != null);
+  const wAt = (k) => S.days[k].weight || trendAt(k) || (S.profile && S.profile.weight);
+  const fatKg = (k) => (S.days[k].fat * wAt(k)) / 100;
+  const short = (k) => parseIso(k).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+  const delta = (a, b, unit, dec) => {
+    const v = b - a;
+    return `${v <= 0 ? "−" : "+"}${dec ? fmt1(Math.abs(v)) : fmt(Math.abs(v))} ${unit}`;
+  };
+  const tiles = [];
+  const tile = (f, label, unit, val, dec = true) => {
+    const a = first(f), b = lastK(f);
+    if (!b) return;
+    const ch = a !== b ? `<em>${delta(val(a), val(b), unit, dec)} depuis le ${short(a)}</em>` : `<em>le ${short(b)}</em>`;
+    tiles.push(`<div class="tile"><b>${fmt1(val(b))} ${unit}</b><span>${label}</span>${ch}</div>`);
+  };
+  tile("waist", "tour de taille", "cm", (k) => S.days[k].waist);
+  tile("fat", "masse grasse", "%", (k) => S.days[k].fat);
+  if (first("fat")) tile("fat", "de graisse (kg)", "kg", fatKg);
+  tile("muscle", "masse musculaire", "kg", (k) => S.days[k].muscle);
+  $("bTiles").innerHTML = tiles.join("");
+  $("bList").innerHTML = ms.slice(-8).reverse().map((k) => {
+    const d = S.days[k], bits = [];
+    if (d.waist != null) bits.push(`${fmt1(d.waist)} cm`);
+    if (d.fat != null) bits.push(`${fmt1(d.fat)} % gras`);
+    if (d.muscle != null) bits.push(`${fmt1(d.muscle)} kg muscle`);
+    return `<div class="it"><div class="n"><div>${parseIso(k).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" })}</div></div><div class="v small">${bits.join(" · ")}</div></div>`;
+  }).join("");
+}
 
 /* ================= ALIMENTS ================= */
 function renderDb() {
@@ -996,8 +1277,41 @@ function renderProfile() {
   set("pAge", p.age); $("pSex").value = p.sex; set("pWeight", p.weight); set("pHeight", p.height);
   $("pAct").value = String(p.act); set("pLoss", p.loss); set("pGoal", p.goal); $("pEatBack").checked = !!p.eatBack;
   $("pCarry").checked = p.carry !== false; // activé par défaut
-  renderCalc(); renderAi(); renderStore();
+  renderCalc(); renderBurn(); renderAi(); renderStore();
 }
+/* ---- Profil : ma vraie dépense (recalage sur les pesées + repas notés) ---- */
+function renderBurn() {
+  const el = $("burnBody");
+  if (!S.profile) { $("burnCard").style.display = "none"; return; }
+  $("burnCard").style.display = "";
+  const r = realBurn(), c = S.profile.calib;
+  const intro = `<p class="small muted" style="margin:0 0 10px">L'app compare ce que tu manges à l'évolution réelle de ton poids pour mesurer ce que ton corps brûle vraiment, puis ajuste ta limite. Plus tu te pèses chaque matin et notes tous tes repas, plus c'est juste.</p>`;
+  let body = "";
+  if (!r.ok) {
+    const line = (lab, v, n) => `<div class="kv"><span class="muted">${lab}</span><b style="color:${v >= n ? "var(--accent)" : "inherit"}">${Math.min(v, n)} / ${n}</b></div>`;
+    body = `${line("Pesées (4 dernières semaines)", r.nW, CAL.minW)}${line("Jours suivis entre la 1re et la dernière pesée", r.span, CAL.minSpan)}${line("Repas notés sur ces jours", r.nL, CAL.minLog)}
+      <p class="small muted">${r.span >= CAL.minSpan && r.cover < CAL.minCover ? `Trop de jours sans repas noté (${Math.round(r.cover * 100)} %, il en faut ${CAL.minCover * 100} %). ` : ""}La mesure devient vraiment fiable après environ 3 semaines de pesées quotidiennes.</p>`;
+  } else {
+    const shaky = r.err > CAL.maxErr;
+    body = `<div class="kv"><span class="muted">Dépense mesurée</span><b>≈ ${fmt(r.tdee)} kcal/j</b></div>
+      <div class="kv"><span class="muted">Précision</span><b>± ${fmt(r.err)} kcal</b></div>
+      <div class="kv"><span class="muted">Selon la formule</span><b>${fmt(r.pred)} kcal/j</b></div>
+      <div class="kv"><span class="muted">Mangé en moyenne</span><b>${fmt(r.avgIn)} kcal/j</b></div>
+      <div class="kv"><span class="muted">Poids (pente sur ${r.span} j)</span><b>${r.perWeek <= 0 ? "−" : "+"}${fmt1(Math.abs(r.perWeek))} kg/sem</b></div>
+      <p class="small muted">Basé sur ${r.nW} pesées et ${r.nL} repas notés du ${parseIso(r.from).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })} au ${parseIso(r.to).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })}.</p>
+      ${Math.abs(r.rawOff) > CAL.maxOff ? `<div class="status warn">Écart très grand avec la formule (${r.rawOff > 0 ? "+" : "−"}${fmt(Math.abs(r.rawOff))} kcal) : vérifie que tu notes bien tout (boissons, huile, grignotages). Le recalage est limité à ± ${CAL.maxOff} kcal.</div>` : ""}
+      ${shaky ? `<div class="status warn">Encore trop incertain pour ajuster ta limite : continue de te peser chaque matin.</div>` : ""}
+      ${!shaky && Math.abs(r.off - curCalibOff()) >= 30 ? `<button class="primary" id="bnApply" style="margin-top:10px">Ajuster ma limite (${r.off - curCalibOff() > 0 ? "+" : "−"}${fmt(Math.abs(r.off - curCalibOff()))} kcal/j)</button>` : ""}`;
+  }
+  const calTxt = c ? `<div class="status ok" style="margin-top:10px">Limite recalée de ${c.off > 0 ? "+" : "−"}${fmt(Math.abs(c.off))} kcal/j depuis le ${parseIso(c.from).toLocaleDateString("fr-FR", { day: "numeric", month: "long" })}.</div>
+      <button class="ghost" id="bnReset" style="width:100%">Revenir à la formule</button>` : "";
+  el.innerHTML = intro + body + calTxt;
+}
+$("burnBody").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.id === "bnApply") { const r = realBurn(); if (r && r.ok) applyCalib(r); renderProfile(); }
+  else if (b.id === "bnReset") { if (!confirm("Revenir à la limite calculée par la formule ?")) return; delete S.profile.calib; save(); renderProfile(); toast("Recalage retiré"); }
+});
 function renderStore() {
   let size = 0, photos = 0;
   try { size = (localStorage.getItem(KEY) || "").length; } catch (e) {}
@@ -1038,6 +1352,7 @@ $("saveProfile").onclick = () => {
     loss: loss && loss > 0 ? loss : 0, goal: goal && goal > 0 ? goal : null, eatBack: $("pEatBack").checked,
     carry: $("pCarry").checked,
   };
+  if (old && old.calib) S.profile.calib = old.calib; // garder le recalage sur la vraie dépense
   // nouveau poids saisi => pesée du jour
   if (!old || old.weight !== weight) day(today(), true).weight = weight;
   save(); renderCalc(); toast("Profil enregistré");

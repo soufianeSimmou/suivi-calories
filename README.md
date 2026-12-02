@@ -31,3 +31,16 @@ Calculs : Mifflin-St Jeor × facteur d'activité, 1 kg ≈ 7 700 kcal, déficit 
 **Rattrapage des dépassements** (Profil, activé par défaut) : un jour noté au-dessus de la limite est réparti sur les jours
 suivants du même mois. Ex. limite 1 700, mangé 2 500 le 2 d'un mois de 30 jours → 800 ÷ 28 = −29 kcal/jour du 3 au 30.
 La limite ne descend jamais sous 1 500 kcal (homme) / 1 200 kcal (femme) ; un jour sans rien de noté ne compte pas.
+
+## Suivi du corps
+
+- **Pesée du matin** : tant que tu ne t'es pas pesé, une carte en haut de « Jour » la demande (après les toilettes, avant de boire/manger).
+- **Tendance** (Mois → Poids) : lissage de Holt (niveau + pente, α 0,25 / β 0,08) des pesées — sans retard quand on maigrit
+  régulièrement ; c'est elle qu'il faut regarder, pas la pesée du jour. Rythme = pente des 3 dernières semaines (moindres carrés).
+- **Vraie dépense / recalage** (Profil) : sur les 4 dernières semaines, dépense = moyenne mangée − pente du poids × 7 700.
+  Conditions : ≥ 8 pesées, ≥ 14 jours, ≥ 10 repas notés, ≥ 70 % des jours notés ; proposé seulement si la précision est ≤ ± 300 kcal.
+  L'écart avec la formule (limité à ± 500 kcal) s'ajoute à la dépense de maintien **à partir du jour où il est accepté**
+  (les jours passés ne changent pas). Bouton « Revenir à la formule ».
+- **Mesures du dimanche** : tour de taille (cm), masse grasse (%) et masse musculaire (kg) de la balance Basic-Fit ;
+  rappel en haut de « Jour » le dimanche ; évolution dans Mois → Corps (dont kg de graisse = poids × %).
+

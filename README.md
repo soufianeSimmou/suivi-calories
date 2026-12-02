@@ -14,6 +14,11 @@ et l'app l'ajoute comme **une seule ligne** (miniature + nom + total kcal, déta
 - **Réglage** : Profil → « IA photo (Groq) » → colle ta clé API (créée sur https://console.groq.com/keys), puis « Tester ».
   Tape `demo` à la place d'une clé pour essayer sans réseau (résultat d'exemple).
 - La clé est stockée à part (`suivi-calories-ai`) : elle reste sur le téléphone, n'est envoyée qu'à Groq et **n'est pas exportée**.
+- Avant l'analyse : jusqu'à **3 photos** du même repas (assiette + emballage / étiquette / code-barres) et un **texte de précision**
+  envoyé avec la photo (« lasagnes Picard 300 g, j'en ai mangé la moitié »). Le modèle est fixé dans `ai.js` (pas de réglage).
+- **Produits emballés** : l'IA lit la marque, le nom, le poids net, le tableau nutritionnel (badge « Étiquette ») et le code-barres.
+  L'app cherche alors les vraies kcal/100 g sur **Open Food Facts** (badge « Open Food Facts ») : par code-barres (fiable, clé de
+  contrôle vérifiée) ou par marque + nom (correspondance stricte, sinon l'estimation de l'IA est gardée).
 - Vérification avant ajout : nom modifiable, portion mangée (½, ¾, Tout, 1¼, 1½), ingrédients ajustables, précision + « Ré-analyser ».
 - « Mes photos » choisit une photo déjà prise ; « Décrire » analyse un texte (sans photo) ; « Aliment par aliment » = saisie manuelle.
 - **Mes plats** : les plats déjà mangés se ré-ajoutent en 1 tap, sans nouvelle analyse.
@@ -22,3 +27,7 @@ et l'app l'ajoute comme **une seule ligne** (miniature + nom + total kcal, déta
   `{ type: "plat", n, photo, items: [{ n, g, k100 }], at }` — toutes les sommes passent par `kcalOf(entrée)`.
 
 Calculs : Mifflin-St Jeor × facteur d'activité, 1 kg ≈ 7 700 kcal, déficit = objectif du mois × 7 700 / jours du mois.
+
+**Rattrapage des dépassements** (Profil, activé par défaut) : un jour noté au-dessus de la limite est réparti sur les jours
+suivants du même mois. Ex. limite 1 700, mangé 2 500 le 2 d'un mois de 30 jours → 800 ÷ 28 = −29 kcal/jour du 3 au 30.
+La limite ne descend jamais sous 1 500 kcal (homme) / 1 200 kcal (femme) ; un jour sans rien de noté ne compte pas.

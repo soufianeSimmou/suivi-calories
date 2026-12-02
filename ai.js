@@ -201,8 +201,11 @@
         type: "array",
         items: {
           type: "object",
-          properties: { n: { type: "string" }, g: { type: "number" }, k100: { type: "number" } },
-          required: ["n", "g", "k100"],
+          properties: {
+            n: { type: "string" }, g: { type: "number" }, k100: { type: "number" },
+            brand: { type: "string" }, ean: { type: "string" }, src: { type: "string", enum: ["etiquette", "estimation"] },
+          },
+          required: ["n", "g", "k100", "brand", "ean", "src"],
           additionalProperties: false,
         },
       },
@@ -332,6 +335,81 @@
   }
   const pick = (o, keys) => { for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k]; return undefined; };
 
+  /* ---------- produits emballés : Open Food Facts (gratuit, sans clé) ---------- */
+  // code-barres EAN-8 / UPC-A / EAN-13 / GTIN-14 avec clé de contrôle valide (l'IA lit parfois mal un chiffre)
+  function eanOk(s) {
+    if (!/^(\d{8}|\d{12,14})$/.test(s) || /^0+$/.test(s)) return false;
+    const d = s.split("").map(Number), check = d.pop();
+    const sum = d.reverse().reduce((t, x, i) => t + x * (i % 2 === 0 ? 3 : 1), 0);
+    return (10 - (sum % 10)) % 10 === check;
+  }
+  const OFF_FIELDS = "code,product_name,product_name_fr,brands,nutriments,quantity";
+  function offKcal(p) {
+    const nu = (p && p.nutriments) || {};
+    let k = toNum(nu["energy-kcal_100g"]);
+    if (!Number.isFinite(k)) { const kj = toNum(nu["energy-kj_100g"]); if (Number.isFinite(kj)) k = kj / 4.184; }
+    return Number.isFinite(k) && k > 0 && k <= 950 ? Math.round(k) : null;
+  }
+  const offBrands = (p) => (Array.isArray(p.brands) ? p.brands.join(",") : String(p.brands || "")).replace(/\b[a-z]{2}:/g, "");
+  const offName = (p) => clip(p.product_name_fr || p.product_name || "", 40);
+  // mots significatifs d'un nom (sans accents, ≥ 3 lettres)
+  const words = (s) => normTxt(s).split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+  async function getJson(url, outer, ms) {
+    const dl = deadline(outer, ms);
+    try {
+      const r = await fetch(url, { signal: dl.signal });
+      return r.ok ? await r.json() : null;
+    } catch (e) {
+      if (outer && outer.aborted) throw abortError();
+      return null; // Open Food Facts indisponible : on garde l'estimation de l'IA
+    } finally { dl.done(); }
+  }
+  async function offLookup(it, signal) {
+    if (it.ean) {
+      const j = await getJson(`https://world.openfoodfacts.org/api/v2/product/${it.ean}.json?fields=${OFF_FIELDS}`, signal, 7000);
+      const p = j && j.status === 1 && j.product;
+      const k = p && offKcal(p);
+      if (k) return { k100: k, ref: clip(`${offName(p) || it.n} · ${offBrands(p).split(",")[0]}`.replace(/ · $/, ""), 60) };
+    }
+    if (!it.brand) return null;
+    const bw = words(it.brand);
+    const nw = words(it.n).filter((w) => !STOP.has(w) && !bw.includes(w));
+    if (!bw.length || !nw.length) return null;
+    // 2 recherches en parallèle : nom complet + marque, puis 1er mot + marque (l'index d'Open Food Facts est incomplet)
+    const qs = [...new Set([`${nw.join(" ")} ${it.brand}`, `${nw[0]} ${it.brand}`])];
+    const res = await Promise.all(qs.map((q) => getJson(`https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=10&langs=fr&fields=${OFF_FIELDS}`, signal, 7000)));
+    // strict : même marque ET tous les mots du produit (sinon « Skyr cerise » passerait pour « Skyr nature ») ;
+    // mieux vaut garder l'estimation de l'IA qu'une fausse « vraie » valeur
+    for (const j of res) {
+      for (const p of j && Array.isArray(j.hits) ? j.hits : []) {
+        const k = offKcal(p);
+        if (!k) continue;
+        const pb = normTxt(offBrands(p)), pn = normTxt(`${offName(p)} ${p.product_name || ""}`);
+        if (bw.every((w) => pb.includes(w)) && nw.every((w) => pn.includes(w)))
+          return { k100: k, ref: clip(`${offName(p)} · ${offBrands(p).split(",")[0]}`, 60) };
+      }
+    }
+    return null;
+  }
+  const STOP = new Set(["avec", "aux", "les", "des", "pour", "sans", "and", "the"]);
+  // remplace les kcal estimées des produits emballés reconnus par les vraies valeurs (sauf si lues sur l'étiquette)
+  async function enrich(res, signal) {
+    const todo = res.items.filter((it) => it.src !== "etiquette" && (it.ean || it.brand));
+    const found = [];
+    await Promise.all(todo.map(async (it) => {
+      const r = await offLookup(it, signal);
+      if (!r) return;
+      it.k100 = r.k100; it.src = "off"; it.ref = r.ref;
+      found.push(it.n);
+    }));
+    for (const it of res.items) { delete it.brand; delete it.ean; }
+    if (found.length) {
+      res.kcal = Math.round(res.items.reduce((s, x) => s + (x.g * x.k100) / 100, 0));
+      res.note = clip(`Calories de ${found.length > 1 ? found.length + " produits" : "« " + found[0] + " »"} prises sur Open Food Facts.${res.note ? " " + res.note : ""}`, 160);
+    }
+    return res;
+  }
+
   function sanitize(o, kind) {
     if (!isObj(o)) throw fail("Réponse de l'IA illisible. Réessaie.", { code: "bad_response" });
     const food = pick(o, ["food", "is_food", "nourriture"]);
@@ -356,7 +434,14 @@
       // doublon (même nom, même densité) -> on additionne
       const same = items.find((x) => normTxt(x.n) === normTxt(n) && Math.abs(x.k100 - k) <= Math.max(5, k * 0.05));
       if (same) { same.g = Math.round((same.g + g) * 10) / 10; continue; }
-      items.push({ n, g, k100: k });
+      const row = { n, g, k100: k };
+      // produit emballé : marque / code-barres lus sur la photo, kcal lues sur l'étiquette
+      const brand = clip(pick(it, ["brand", "marque"]), 30);
+      const ean = String(pick(it, ["ean", "barcode", "code"]) || "").replace(/\D/g, "");
+      if (brand) row.brand = brand;
+      if (eanOk(ean)) row.ean = ean;
+      if (normTxt(pick(it, ["src", "source"]) || "") === "etiquette") row.src = "etiquette";
+      items.push(row);
     }
     if (!items.length) {
       throw fail(kind === "photo"
@@ -386,7 +471,13 @@
   }
 
   /* ---------- prompts (français) ---------- */
-  const SHAPE = '{"analyse": "…", "food": true, "name": "Poulet curry et riz", "items": [{"n": "Riz blanc cuit", "g": 200, "k100": 130}], "confidence": "moyenne", "note": "…"}';
+  const SHAPE = '{"analyse": "…", "food": true, "name": "Poulet curry et riz", "items": [{"n": "Riz blanc cuit", "g": 200, "k100": 130, "brand": "", "ean": "", "src": "estimation"}, {"n": "Skyr nature", "g": 140, "k100": 57, "brand": "Danone", "ean": "", "src": "etiquette"}], "confidence": "moyenne", "note": "…"}';
+  const PACK = `- PRODUITS EMBALLÉS (paquet, pot, boîte, canette, barquette, sachet, étiquette visible) : LIS tout le texte imprimé.
+  · "n" = nom du produit tel qu'écrit (ex. « Skyr nature », « Lasagnes bolognaise »), "brand" = la marque lue (ex. « Danone », « Picard »), sinon "".
+  · Tableau nutritionnel lisible : "k100" = la valeur « Énergie … kcal » POUR 100 g exactement (convertis si seule la portion est donnée) et "src": "etiquette". Sinon "src": "estimation".
+  · Poids net imprimé (ex. « 300 g », « 33 cl ») : si l'emballage semble entier/mangé en entier, "g" = ce poids (1 cl ≈ 10 g), sauf précision contraire de l'utilisateur.
+  · "ean" = les chiffres du code-barres SEULEMENT s'ils sont tous lisibles avec certitude, sinon "".
+  · Aliment non emballé : "brand": "", "ean": "", "src": "estimation".`;
   const RULES = `Règles :
 - "g" : poids en grammes de ce qui est réellement mangé, CUIT / tel que servi (sans os, noyaux, coquille ni emballage).
 - "k100" : kcal pour 100 g de l'aliment tel que servi, valeurs moyennes de la table Ciqual (Anses). Repères : riz blanc cuit 130, pâtes cuites 140, pomme de terre vapeur 85, frites 290, pain 270, blanc de poulet cuit 165, steak haché 15 % cuit 230, saumon cuit 200, œuf 145, légumes verts cuits 25 à 35, huile 900, beurre 745, mayonnaise 680, crème fraîche 300, emmental râpé 380, sucre 400.
@@ -396,7 +487,8 @@
 - "name" : nom court et naturel du plat, en français.
 - "confidence" : "haute" si tout est visible et facile à doser ; "basse" si photo floue ou partielle, ingrédients cachés (sauce, bol profond, plat mijoté) ou forte incertitude ; sinon "moyenne".
 - "note" : une phrase courte (120 caractères max) sur la principale incertitude, ou "".
-- "analyse" : 2 phrases max sur les repères utilisés et les quantités clés, écrites AVANT de chiffrer.
+- "analyse" : 2 phrases max sur les repères utilisés, le texte lu sur les emballages et les quantités clés, écrites AVANT de chiffrer.
+${PACK}
 Réponds uniquement avec un objet JSON de cette forme : ${SHAPE}`;
 
   function hintBlock(hint) {
@@ -404,12 +496,15 @@ Réponds uniquement avec un objet JSON de cette forme : ${SHAPE}`;
     if (!hint) return "";
     return `\n\nPRÉCISIONS DE L'UTILISATEUR — elles priment sur la photo et sur tes estimations ; applique-les exactement (ingrédients, quantités, cuisson, part réellement mangée : « j'en ai mangé la moitié » ⇒ divise toutes les quantités par 2) :\n« ${hint} »`;
   }
-  function photoPrompt(hint) {
-    return `Tu es diététicien, expert de l'estimation des portions sur photo. Analyse le repas sur cette photo et estime ses calories.
+  function photoPrompt(hint, nb) {
+    const multi = nb > 1
+      ? `\nTu reçois ${nb} photos du MÊME repas (par ex. l'assiette + l'emballage ou l'étiquette nutritionnelle) : combine-les, lis les emballages pour connaître le produit exact, et ne compte jamais deux fois un aliment visible sur plusieurs photos.`
+      : "";
+    return `Tu es diététicien, expert de l'estimation des portions sur photo et de la lecture d'emballages. Analyse le repas sur cette photo et estime ses calories.${multi}
 Repères d'échelle : assiette plate ≈ 26 cm de diamètre (assiette creuse ≈ 22 cm, bol ≈ 15 cm), fourchette ≈ 19 cm, cuillère à soupe ≈ 15 ml, verre ≈ 20 à 25 cl, main adulte ≈ 18 cm. Juge le volume (surface ET épaisseur), pas seulement la surface.
 Repères de poids : 1 cuillère à soupe d'huile = 10 g ; 1 noix de beurre = 10 g ; un quart d'assiette de riz ou de pâtes sur 2 cm d'épaisseur ≈ 150 g cuits ; un blanc de poulet ≈ 130 g cuit ; un steak haché = 100 à 125 g.
 N'oublie rien de visible : pain, boisson, sauce, dessert, accompagnement sur une assiette à côté.
-Plat à partager (plat familial, pizza entière) : compte UNE portion individuelle et signale-le dans "note". Si une étiquette nutritionnelle est lisible, utilise ses valeurs.
+Plat à partager (plat familial, pizza entière) : compte UNE portion individuelle et signale-le dans "note". Tout texte lisible (marque, nom du produit, poids net, tableau nutritionnel, code-barres) prime sur l'estimation visuelle.
 Si la photo ne montre ni nourriture ni boisson : "food": false, "items": [] et explique pourquoi dans "note".
 ${RULES}${hintBlock(hint)}`;
   }
@@ -643,14 +738,18 @@ ${RULES}`;
     try {
       let content;
       if (kind === "photo") {
-        const url = await photoDataUrl(input);
+        // 1 à 3 photos du même repas (Groq : 3 images max par requête)
+        const files = (Array.isArray(input) ? input : [input]).filter(Boolean).slice(0, 3);
+        if (!files.length) throw fail("Aucune photo à analyser.", { code: "bad_image" });
+        const urls = [];
+        for (const f of files) urls.push(await photoDataUrl(f)); // l'une après l'autre : moins de mémoire sur iPhone
         if (dl.signal.aborted) throw abortError();
-        content = [{ type: "text", text: photoPrompt(opts.hint) }, { type: "image_url", image_url: { url } }];
+        content = [{ type: "text", text: photoPrompt(opts.hint, urls.length) }, ...urls.map((url) => ({ type: "image_url", image_url: { url } }))];
       } else {
         content = textPrompt(input) + hintBlock(opts.hint);
       }
       const r = await complete(st, content, dl);
-      const res = sanitize(r.json, kind);
+      const res = await enrich(sanitize(r.json, kind), dl.signal);
       Object.defineProperty(res, "_meta", {
         value: { ms: Math.round(now() - t0), usage: r.usage, model: st.model, analyse: clip(r.json.analyse, 400) },
       });

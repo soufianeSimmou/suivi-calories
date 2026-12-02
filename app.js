@@ -30,7 +30,9 @@ function load() {
   return { profile: null, days: {}, custom: [] };
 }
 let S = load();
+let carryCache = {}; // report des dépassements, recalculé après chaque modification
 function save() {
+  carryCache = {};
   try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
   catch (e) { toast("Mémoire pleine : exporte tes données (Profil)"); return false; }
 }
@@ -153,7 +155,40 @@ function weightAt(k) {
   return w || S.profile.weight;
 }
 
+/* ---- report des dépassements : un jour au-dessus de la limite est rattrapé sur les jours suivants du mois ----
+   Ex. limite 1 700, mangé 2 500 le 2 d'un mois de 30 jours : 800 kcal ÷ 28 jours = −29 kcal/jour du 3 au 30.
+   Jamais sous le plancher santé (1 500 kcal homme / 1 200 femme). Un jour sans rien de noté ne compte pas. */
+const carryOn = () => !!S.profile && S.profile.carry !== false;
+const floorKcal = () => (S.profile.sex === "h" ? 1500 : 1200);
+const cutLimit = (limit0, adj) => Math.max(Math.min(limit0, floorKcal()), limit0 - adj);
+const dim = (ym) => { const [y, m] = ym.split("-").map(Number); return new Date(y, m, 0).getDate(); };
+function monthCarry(ym) {
+  if (carryCache[ym]) return carryCache[ym];
+  const n = dim(ym), adj = {}, events = [];
+  let perDay = 0;
+  for (let i = 1; i <= n; i++) {
+    const k = `${ym}-${String(i).padStart(2, "0")}`;
+    adj[k] = perDay;
+    const d = S.days[k];
+    if (!d || !d.foods.length) continue;
+    const r = rawCalc(k);
+    const ex = r.eaten - cutLimit(r.limit, perDay);
+    if (ex <= 0) continue;
+    events.push({ k, ex, days: n - i });
+    if (i < n) perDay += ex / (n - i); // le dernier jour du mois ne peut plus être réparti
+  }
+  return (carryCache[ym] = { adj, events });
+}
 function calc(k) {
+  const r = rawCalc(k);
+  if (!r) return null;
+  const want = carryOn() ? monthCarry(k.slice(0, 7)).adj[k] || 0 : 0; // rattrapage demandé ce jour-là
+  const limit = cutLimit(r.limit, want);
+  const cut = r.limit - limit; // rattrapage appliqué (limité par le plancher)
+  const goal = Math.min(S.profile.goal || r.baseLimit - cut, limit);
+  return { ...r, limit, goal, cut, want };
+}
+function rawCalc(k) {
   const p = S.profile;
   if (!p) return null;
   const d = day(k);
@@ -168,10 +203,9 @@ function calc(k) {
   const act = stepsK + sportK;
   const baseLimit = maint - deficit;
   const limit = baseLimit + (p.eatBack ? act : 0);
-  const goal = Math.min(p.goal || baseLimit, limit);
   const eaten = kcalSum(d.foods);
   const burned = maint + act; // dépense totale estimée de la journée
-  return { w, bmr, maint, deficit, stepsK, sportK, act, baseLimit, limit, goal, eaten, burned };
+  return { w, bmr, maint, deficit, stepsK, sportK, act, baseLimit, limit, eaten, burned };
 }
 
 /* ---------- navigation ---------- */
@@ -208,7 +242,11 @@ function renderBudget() {
   if (c.eaten === 0) msg = `Rien de noté pour l'instant. Tu peux manger jusqu'à ${fmt(target)} kcal.`;
   else if (c.eaten <= target) msg = `✓ Dans l'objectif. Il te reste ${fmt(remaining)} kcal.`;
   else if (c.eaten <= c.limit) { cls = "warn"; color = "var(--warn)"; msg = `⚠ Objectif dépassé de ${fmt(c.eaten - target)} kcal, mais encore sous la limite (${fmt(c.limit - c.eaten)} kcal de marge).`; }
-  else { cls = "bad"; color = "var(--bad)"; msg = `✕ Limite dépassée de ${fmt(c.eaten - c.limit)} kcal.`; }
+  else {
+    cls = "bad"; color = "var(--bad)"; msg = `✕ Limite dépassée de ${fmt(c.eaten - c.limit)} kcal.`;
+    const rest = dim(cur.slice(0, 7)) - +cur.slice(8);
+    if (carryOn() && rest > 0) msg += ` Ce sera rattrapé : −${fmt((c.eaten - c.limit) / rest)} kcal par jour sur les ${rest} jour${rest > 1 ? "s" : ""} restant${rest > 1 ? "s" : ""} du mois.`;
+  }
 
   const arc = $("ringArc");
   arc.setAttribute("stroke", color);
@@ -220,6 +258,20 @@ function renderBudget() {
   $("kLimit").textContent = fmt(c.limit) + " kcal";
   $("kAct").textContent = fmt(c.act) + " kcal";
   const st = $("status"); st.className = "status " + cls; st.textContent = msg;
+
+  // rattrapage des dépassements des jours précédents du mois
+  $("kCarryRow").style.display = c.want >= 1 ? "" : "none";
+  $("kCarry").textContent = "−" + fmt(c.cut) + " kcal";
+  let cd = "";
+  if (c.want >= 1) {
+    const ev = monthCarry(cur.slice(0, 7)).events.filter((e) => e.k < cur);
+    const tot = ev.reduce((s, e) => s + e.ex, 0);
+    const days = ev.map((e) => parseIso(e.k).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })).join(", ");
+    cd = `Rattrapage : ${fmt(tot)} kcal dépassés ce mois-ci (${days}), répartis sur les jours suivants.`;
+    if (c.want - c.cut >= 1) cd += ` Ta limite ne descend pas sous ${fmt(floorKcal())} kcal : ${fmt(c.want - c.cut)} kcal/jour ne peuvent pas être rattrapés.`;
+  }
+  $("carryDetail").textContent = cd;
+  $("carryDetail").style.display = cd ? "" : "none";
 
   const parts = [];
   if (c.stepsK) parts.push(`pas : ${fmt(c.stepsK)} kcal`);
@@ -458,7 +510,7 @@ function updPhotoSub() {
 }
 
 const SH = { ctrl: null, timer: null, locked: false }; // locked = ne se ferme pas d'un tap à côté
-let RV = null; // plat en cours : { mode, src, file, objUrl, thumbP, text, name, items, factor, conf, note, hint, entry, foods }
+let RV = null; // plat en cours : { mode, src, files, urls, objUrl, thumbP, text, name, items, factor, conf, note, hint, entry, foods }
 const PORTIONS = [[0.5, "½"], [0.75, "¾"], [1, "Tout"], [1.25, "1¼"], [1.5, "1½"]];
 const CONF_TXT = { haute: "Confiance haute", moyenne: "Confiance moyenne", basse: "Confiance basse" };
 const LOAD_MSG = [[0, "Je regarde ton assiette…"], [3, "J'identifie les aliments…"], [7, "J'estime les quantités…"], [12, "Je calcule les calories…"], [20, "Encore un instant…"], [35, "C'est plus long que d'habitude…"]];
@@ -472,7 +524,7 @@ function openSheet(title) {
 function closeSheet() {
   stopTimer();
   if (SH.ctrl) { const c = SH.ctrl; SH.ctrl = null; c.abort(); }
-  if (RV && RV.objUrl) { const u = RV.objUrl; setTimeout(() => URL.revokeObjectURL(u), 500); }
+  if (RV && RV.urls) { const us = RV.urls; setTimeout(() => us.forEach((u) => URL.revokeObjectURL(u)), 500); }
   RV = null; SH.locked = false;
   $("sheet").classList.remove("on"); $("sheetBg").classList.remove("on");
   document.documentElement.classList.remove("noscroll");
@@ -494,13 +546,36 @@ function onPhotoPicked(ev) {
   if (!f) return;
   if (!aiReady()) return sheetNoKey();
   if (f.type && !f.type.startsWith("image/")) return toast("Ce fichier n'est pas une image");
-  RV = { mode: "new", src: "photo", file: f, objUrl: URL.createObjectURL(f) };
+  // photo en plus (emballage, étiquette…) pour le repas en préparation
+  if (ev.target.id === "addInput") {
+    if (!RV || !RV.prep || RV.files.length >= 3) return;
+    RV.files.push(f); RV.urls.push(URL.createObjectURL(f));
+    return showPrep();
+  }
+  const url = URL.createObjectURL(f);
+  RV = { mode: "new", src: "photo", prep: true, files: [f], urls: [url], objUrl: url, hint: "" };
   RV.thumbP = Promise.resolve().then(() => AI.makeThumb(f, 160)).catch(() => null);
   openSheet("Photo du plat");
-  analyse("");
+  showPrep();
 }
 $("camInput").addEventListener("change", onPhotoPicked);
 $("libInput").addEventListener("change", onPhotoPicked);
+$("addInput").addEventListener("change", onPhotoPicked);
+
+// avant l'analyse : on peut ajouter jusqu'à 2 photos (emballage, étiquette) et un texte pris en compte avec la photo
+function showPrep() {
+  stopTimer();
+  RV.prep = true;
+  $("shTitle").textContent = "Photo du plat";
+  const shots = RV.urls.map((u, i) => `<div class="sh"><img src="${u}" alt="${i ? "Photo " + (i + 1) : "Ton plat"}">${i
+    ? `<button type="button" data-rmshot="${i}" aria-label="Retirer cette photo">✕</button>` : demoTag()}</div>`).join("");
+  const add = RV.files.length < 3 ? `<label class="add" for="addInput" role="button"><b>+</b>Emballage, étiquette…</label>` : "";
+  setSheet(`<div class="shots">${shots}${add}</div>
+      <div class="lbl">Ajoute une précision (facultatif)</div>
+      <textarea id="prHint" rows="2" maxlength="300" placeholder="ex : lasagnes Picard 300 g, j'en ai mangé la moitié, 1 c. à soupe d'huile">${esc(RV.hint || "")}</textarea>
+      <p class="prep-help">L'IA lit aussi le texte des emballages (marque, poids, tableau nutritionnel, code-barres) et cherche les vraies calories du produit sur Open Food Facts.</p>`,
+    `<button class="primary" id="prGo">Analyser</button>`, true);
+}
 ["photoBtn", "libBtn"].forEach((id) => $(id).addEventListener("click", (ev) => {
   if (!aiReady()) { ev.preventDefault(); sheetNoKey(); }
 }));
@@ -546,14 +621,14 @@ async function analyse(hint) {
   showLoading();
   try {
     let res;
-    if (rv.src === "photo") res = await AI.analyzePhoto(rv.file, { hint: hint || "", signal: ctrl.signal });
+    if (rv.src === "photo") res = await AI.analyzePhoto(rv.files, { hint: hint || "", signal: ctrl.signal });
     else res = await AI.analyzeText(hint ? `${rv.text}\n(Précision : ${hint})` : rv.text, { signal: ctrl.signal });
     if (SH.ctrl !== ctrl || RV !== rv) return; // annulé / remplacé entre-temps
     SH.ctrl = null;
     rv.name = String((res && res.name) || "Plat").slice(0, 60);
     rv.items = ((res && res.items) || [])
       .filter((it) => it && Number(it.g) > 0 && Number.isFinite(Number(it.k100)))
-      .map((it) => ({ n: String(it.n || "Aliment"), g: Number(it.g), k100: Number(it.k100) }));
+      .map((it) => srcOf({ n: String(it.n || "Aliment"), g: Number(it.g), k100: Number(it.k100) }, it));
     rv.factor = 1;
     rv.conf = res && CONF_TXT[res.confidence] ? res.confidence : null;
     rv.note = (res && res.note) || "";
@@ -569,7 +644,7 @@ async function analyse(hint) {
 function cancelAnalysis() {
   const c = SH.ctrl; SH.ctrl = null;
   if (c) c.abort();
-  if (RV && RV.items) showReview(); else closeSheet();
+  if (RV && RV.items) showReview(); else if (RV && RV.files) showPrep(); else closeSheet();
 }
 function showLoading() {
   const top = RV.src === "photo"
@@ -609,8 +684,16 @@ function showError(e, had) {
 
 /* -- vérification -- */
 const gTxt = (g) => String(Math.round(g * 10) / 10).replace(".", ",");
+// origine des kcal/100 g : "etiquette" (lue sur l'emballage) ou "off" (Open Food Facts) + produit trouvé
+const SRC_TXT = { etiquette: "Étiquette", off: "Open Food Facts" };
+function srcOf(dst, it) {
+  if (it && SRC_TXT[it.src]) dst.src = it.src;
+  if (it && it.src === "off" && it.ref) dst.ref = String(it.ref).slice(0, 60);
+  return dst;
+}
+const srcHtml = (it) => (SRC_TXT[it.src] ? `<span class="src ${it.src}">${SRC_TXT[it.src]}</span>${it.ref ? ` ${esc(it.ref)}` : ""}` : "");
 function rvFinalItems() {
-  return RV.items.map((it) => ({ n: it.n, g: Math.round(it.g * RV.factor * 10) / 10, k100: it.k100 })).filter((it) => it.g > 0);
+  return RV.items.map((it) => srcOf({ n: it.n, g: Math.round(it.g * RV.factor * 10) / 10, k100: it.k100 }, it)).filter((it) => it.g > 0);
 }
 function showReview() {
   stopTimer();
@@ -646,7 +729,7 @@ function renderRvItems() {
   $("rvN").textContent = `(${RV.items.length})`;
   $("rvList").innerHTML = RV.items.map((it, i) => `
     <div class="ing-r">
-      <div class="in">${esc(it.n)}<small>${fmt(it.k100)} kcal/100 g</small></div>
+      <div class="in">${esc(it.n)}<small>${fmt(it.k100)} kcal/100 g</small>${it.src ? `<small>${srcHtml(it)}</small>` : ""}</div>
       <input inputmode="decimal" data-gi="${i}" value="${gTxt(it.g * f)}" aria-label="Grammes : ${esc(it.n)}"><span class="gu">g</span>
       <b class="ik"><span data-ki="${i}"></span><small>kcal</small></b>
       <button type="button" data-rm="${i}" aria-label="Retirer ${esc(it.n)}">✕</button>
@@ -688,7 +771,7 @@ async function rvSubmit() {
   addPlat({ type: "plat", n: name, photo, items, at: Date.now() });
 }
 function editPlat(foods, e) {
-  RV = { mode: "edit", src: "plat", entry: e, foods, photo: e.photo, name: e.n, items: e.items.map((it) => ({ n: it.n, g: Number(it.g) || 0, k100: Number(it.k100) || 0 })), factor: 1, conf: null, note: "" };
+  RV = { mode: "edit", src: "plat", entry: e, foods, photo: e.photo, name: e.n, items: e.items.map((it) => srcOf({ n: it.n, g: Number(it.g) || 0, k100: Number(it.k100) || 0 }, it)), factor: 1, conf: null, note: "" };
   openSheet("Modifier le plat");
   showReview();
   $("rvIngs").open = true;
@@ -708,8 +791,14 @@ $("sheet").addEventListener("click", (ev) => {
   const b = ev.target.closest("button"); if (!b) return;
   if (b.dataset.f) { RV.factor = +b.dataset.f; renderRvItems(); return; }
   if (b.dataset.rm) { RV.items.splice(+b.dataset.rm, 1); renderRvItems(); return; }
+  if (b.dataset.rmshot) {
+    const i = +b.dataset.rmshot;
+    URL.revokeObjectURL(RV.urls[i]); RV.urls.splice(i, 1); RV.files.splice(i, 1);
+    showPrep(); return;
+  }
   switch (b.id) {
-    case "shClose": if (SH.ctrl) cancelAnalysis(); else closeSheet(); break;
+    case "shClose": closeSheet(); break;
+    case "prGo": RV.hint = $("prHint").value.trim(); RV.prep = false; analyse(RV.hint); break;
     case "shCancel": cancelAnalysis(); break;
     case "rvOk": rvSubmit(); break;
     case "rvRe": analyse($("rvHint").value.trim()); break;
@@ -729,6 +818,7 @@ $("sheet").addEventListener("input", (ev) => {
     RV.name = t.value; fitName();
   }
   else if (t.id === "rvAdd") rvSuggest();
+  else if (t.id === "prHint") RV.hint = t.value;
   else if (t.id === "dsText") $("dsGo").disabled = t.value.trim().length < 3;
   else if (t.dataset.gi != null) {
     const v = num(t.value), it = RV.items[+t.dataset.gi];
@@ -777,6 +867,15 @@ function renderMonth() {
   $("mGoal").textContent = goalKg ? `${fmt1(goalKg)} kg` : "–";
   $("mEst").textContent = tracked.length ? `${estKg >= 0 ? "−" : "+"}${fmt1(Math.abs(estKg))} kg` : "–";
   $("mBar").style.width = goalKg ? Math.max(0, Math.min(100, (estKg / goalKg) * 100)) + "%" : "0";
+  // dépassements du mois répartis sur les jours suivants
+  const evs = p && carryOn() ? monthCarry(curMonth).events : [];
+  const exTot = evs.reduce((s, e) => s + e.ex, 0);
+  $("mCarryRow").style.display = exTot >= 1 ? "" : "none";
+  if (exTot >= 1) {
+    const ref = curMonth === today().slice(0, 7) ? today() : `${curMonth}-${String(dim(curMonth)).padStart(2, "0")}`;
+    const cNow = calc(ref);
+    $("mCarry").textContent = `${fmt(exTot)} kcal` + (cNow && cNow.cut >= 1 ? ` (−${fmt(cNow.cut)}/jour)` : "");
+  }
   const ws = data.filter((x) => x.d && x.d.weight);
   if (ws.length >= 2) {
     const diff = ws[ws.length - 1].d.weight - ws[0].d.weight;
@@ -896,6 +995,7 @@ function renderProfile() {
   const set = (id, v) => ($(id).value = v == null ? "" : String(v).replace(".", ","));
   set("pAge", p.age); $("pSex").value = p.sex; set("pWeight", p.weight); set("pHeight", p.height);
   $("pAct").value = String(p.act); set("pLoss", p.loss); set("pGoal", p.goal); $("pEatBack").checked = !!p.eatBack;
+  $("pCarry").checked = p.carry !== false; // activé par défaut
   renderCalc(); renderAi(); renderStore();
 }
 function renderStore() {
@@ -936,6 +1036,7 @@ $("saveProfile").onclick = () => {
   S.profile = {
     age, sex: $("pSex").value, weight, height, act: +$("pAct").value,
     loss: loss && loss > 0 ? loss : 0, goal: goal && goal > 0 ? goal : null, eatBack: $("pEatBack").checked,
+    carry: $("pCarry").checked,
   };
   // nouveau poids saisi => pesée du jour
   if (!old || old.weight !== weight) day(today(), true).weight = weight;

@@ -26,6 +26,19 @@ et l'app l'ajoute comme **une seule ligne** (miniature + nom + total kcal, déta
 - Fichiers : `ai.js` (appel Groq, `window.AI`), `app.js` (interface). Entrée plat :
   `{ type: "plat", n, photo, items: [{ n, g, k100 }], at }` — toutes les sommes passent par `kcalOf(entrée)`.
 
+## Prédiction : combien de grammes me servir ?
+
+Sur **Jour**, « Prédiction : combien j'en prends ? » : **avant** de manger, montre le plat (photo facultative, jusqu'à 3)
+et/ou décris-le (« lasagnes bolognaise maison », dictée possible), puis indique ton budget (« Il me reste … », 500, 800,
+1 000 ou au choix ; « je veux pas dépasser 1000 cal » dans la description le remplit tout seul).
+
+- L'IA (mode prédiction) chiffre le **plat entier** visible ; l'app en tire la densité (kcal / 100 g = kcal totales ÷ grammes)
+  puis **portion max = budget ÷ densité**, arrondie à 5 g en dessous pour ne jamais dépasser.
+- Résultat : grammes max, kcal de la portion, part du plat (« ≈ ⅓ (36 %) »), ou « tout tient dans ton budget » ;
+  budget modifiable sans nouvel appel à l'IA ; détail par ingrédient ; marge conseillée (−15 %) si la confiance est basse.
+- « Ajouter X g au repas » enregistre la portion comme un plat (ingrédients mis à l'échelle).
+- Clé `demo` : renvoie un moule de lasagnes d'exemple.
+
 Calculs : Mifflin-St Jeor × facteur d'activité, 1 kg ≈ 7 700 kcal, déficit = objectif du mois × 7 700 / jours du mois.
 
 **Rattrapage des dépassements** (Profil, activé par défaut) : un jour noté au-dessus de la limite est réparti sur les jours

@@ -263,6 +263,15 @@ button.lnk{padding:8px 0 0;font-size:14px}
   gap:4px;text-align:center;font-size:13px;color:var(--muted);padding:8px;cursor:pointer}
 .shots label.add b{font-size:26px;color:var(--blue);font-weight:500;line-height:1}
 .prep-help{font-size:13px;color:var(--muted);margin:4px 2px 0}
+/* prédiction : combien de grammes pour un budget de kcal */
+.predbtn{width:100%;margin-top:8px}
+.shots label.add.solo{height:84px;flex-direction:row;gap:10px;font-size:15px}
+.unit{display:flex;align-items:center;gap:8px}
+.unit input{flex:1;min-width:0}
+.unit span{flex:0 0 auto;color:var(--muted);font-size:15px}
+.pd-ref{font-size:14px;margin:12px 0 0;padding:10px 12px;border-radius:12px;background:var(--card2)}
+.pd-ins{margin-top:14px}
+.pd-ins input{text-align:right;font-variant-numeric:tabular-nums}
 /* origine des kcal d'un ingrédient */
 .src{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;margin-top:2px}
 .src.etiquette{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
@@ -341,6 +350,7 @@ a{color:var(--blue)}
       <label class="btn2" for="libInput" id="libBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-8 9"/></svg>Mes photos</label>
       <button class="btn2" id="descBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>Décrire</button>
     </div>
+    <button class="btn2 predbtn" id="predBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>Prédiction : combien j'en prends ?</button>
     <div id="platsWrap" style="display:none">
       <div class="sublabel">Mes plats <span>· touche pour ajouter</span></div>
       <div class="plats" id="platsRow"></div>

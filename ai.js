@@ -410,7 +410,9 @@
     return res;
   }
 
-  function sanitize(o, kind) {
+  // maxG : poids max d'un aliment (prédiction : le plat entier, ex. un grand moule de lasagnes)
+  function sanitize(o, kind, maxG) {
+    maxG = maxG || 3000;
     if (!isObj(o)) throw fail("Réponse de l'IA illisible. Réessaie.", { code: "bad_response" });
     const food = pick(o, ["food", "is_food", "nourriture"]);
     const list = pick(o, ["items", "ingredients", "aliments", "ingrédients"]);
@@ -430,7 +432,7 @@
         if (Number.isFinite(tot) && g > 0) k = (tot / g) * 100;
       }
       k = Math.round(k);
-      if (!n || !(g > 0 && g < 3000) || !(k >= 0 && k <= 950)) { dropped++; continue; }
+      if (!n || !(g > 0 && g < maxG) || !(k >= 0 && k <= 950)) { dropped++; continue; }
       // doublon (même nom, même densité) -> on additionne
       const same = items.find((x) => normTxt(x.n) === normTxt(n) && Math.abs(x.k100 - k) <= Math.max(5, k * 0.05));
       if (same) { same.g = Math.round((same.g + g) * 10) / 10; continue; }
@@ -456,7 +458,7 @@
       const g = rest.reduce((s, x) => s + x.g, 0);
       const k = Math.round(rest.reduce((s, x) => s + kc(x), 0) / g);
       items = items.filter((x) => keep.has(x));
-      if (g < 3000) items.push({ n: "Autres éléments", g: Math.round(g * 10) / 10, k100: k });
+      if (g < maxG) items.push({ n: "Autres éléments", g: Math.round(g * 10) / 10, k100: k });
     }
     const kcal = Math.round(items.reduce((s, x) => s + (x.g * x.k100) / 100, 0));
     let name = cap(clip(pick(o, ["name", "nom", "plat", "dish"]), 60));
@@ -514,6 +516,12 @@ ${RULES}${hintBlock(hint)}`;
 Transforme-la en liste d'aliments chiffrée. Utilise EXACTEMENT les quantités indiquées, en convertissant les unités (1 œuf ≈ 55 g sans coquille, 1 c. à soupe d'huile = 10 g, 1 c. à café = 5 g, 1 tranche de pain ≈ 30 g, 1 verre ≈ 20 cl). Sans quantité indiquée, prends une portion adulte moyenne et mets "confidence" à "moyenne" ou "basse". N'ajoute une matière grasse de cuisson que si la cuisson l'implique (poêlé, sauté, au beurre…) et qu'elle n'est pas déjà citée. "food": false seulement si la description ne contient aucun aliment ni boisson.
 ${RULES}`;
   }
+  // « Prédiction » : l'utilisateur n'a pas encore mangé ; l'app calcule combien de grammes il peut se servir
+  // pour un budget de kcal => il faut surtout la densité (kcal/100 g) du plat, et le plat ENTIER pour situer la part
+  const PREDICT = `\n\nMODE PRÉDICTION — l'utilisateur n'a PAS encore mangé : il veut savoir combien de grammes se servir sans dépasser un budget de calories. Le plus important : des "k100" justes pour chaque aliment tel qu'il sera servi, et les bonnes proportions entre les aliments (sauce, fromage, matière grasse comprises).
+- Photo : chiffre TOUT ce qui est visible, le plat entier (tout le moule, la barquette, la casserole, même un plat familial à partager — cette règle remplace celle de la portion individuelle) : "g" = poids total visible de chaque aliment.
+- Sans photo et sans quantité : une portion adulte moyenne.
+- Un budget de calories cité par l'utilisateur (« pas plus de 1000 kcal ») ne décrit PAS le plat : ignore-le.`;
 
   /* ---------- mode démo (sans réseau) ---------- */
   const DEMO = {
@@ -538,6 +546,15 @@ ${RULES}`;
       ],
       confidence: "moyenne",
       note: "Mode démo : résultat d'exemple, la description n'a pas été analysée.",
+    },
+    predict: {
+      name: "Lasagnes bolognaise",
+      items: [
+        { n: "Lasagnes bolognaise", g: 1700, k100: 140 },
+        { n: "Emmental gratiné", g: 100, k100: 380 },
+      ],
+      confidence: "moyenne",
+      note: "Mode démo : plat d'exemple (un moule entier), rien n'a été analysé.",
     },
   };
 
@@ -728,9 +745,10 @@ ${RULES}`;
     if (!st.key) throw fail(NO_KEY, { code: "no_key" });
     if (kind === "text" && !clip(input, 10)) throw fail("Décris ce que tu as mangé (aliments et quantités).", { code: "empty_input" });
     const t0 = now();
+    const predict = !!opts.predict, maxG = predict ? 10000 : 3000;
     if (isDemoKey(st.key)) {
       await sleep(1200, signal);
-      const r = sanitize(JSON.parse(JSON.stringify(DEMO[kind])), kind);
+      const r = sanitize(JSON.parse(JSON.stringify(DEMO[predict ? "predict" : kind])), kind, maxG);
       Object.defineProperty(r, "_meta", { value: { demo: true, ms: Math.round(now() - t0) } });
       return r;
     }
@@ -744,12 +762,12 @@ ${RULES}`;
         const urls = [];
         for (const f of files) urls.push(await photoDataUrl(f)); // l'une après l'autre : moins de mémoire sur iPhone
         if (dl.signal.aborted) throw abortError();
-        content = [{ type: "text", text: photoPrompt(opts.hint, urls.length) }, ...urls.map((url) => ({ type: "image_url", image_url: { url } }))];
+        content = [{ type: "text", text: photoPrompt(opts.hint, urls.length) + (predict ? PREDICT : "") }, ...urls.map((url) => ({ type: "image_url", image_url: { url } }))];
       } else {
-        content = textPrompt(input) + hintBlock(opts.hint);
+        content = textPrompt(input) + hintBlock(opts.hint) + (predict ? PREDICT : "");
       }
       const r = await complete(st, content, dl);
-      const res = await enrich(sanitize(r.json, kind), dl.signal);
+      const res = await enrich(sanitize(r.json, kind, maxG), dl.signal);
       Object.defineProperty(res, "_meta", {
         value: { ms: Math.round(now() - t0), usage: r.usage, model: st.model, analyse: clip(r.json.analyse, 400) },
       });

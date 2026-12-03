@@ -742,6 +742,7 @@ $("addInput").addEventListener("change", onPhotoPicked);
 
 // avant l'analyse : on peut ajouter jusqu'à 2 photos (emballage, étiquette) et un texte pris en compte avec la photo
 function showPrep() {
+  if (RV.predict) return showPredPrep();
   stopTimer();
   RV.prep = true;
   $("shTitle").textContent = "Photo du plat";
@@ -758,6 +759,7 @@ function showPrep() {
   if (!aiReady()) { ev.preventDefault(); sheetNoKey(); }
 }));
 $("descBtn").onclick = () => sheetDescribe();
+$("predBtn").onclick = () => sheetPredict();
 
 function sheetNoKey() {
   RV = null;
@@ -799,8 +801,9 @@ async function analyse(hint) {
   showLoading();
   try {
     let res;
-    if (rv.src === "photo") res = await AI.analyzePhoto(rv.files, { hint: hint || "", signal: ctrl.signal });
-    else res = await AI.analyzeText(hint ? `${rv.text}\n(Précision : ${hint})` : rv.text, { signal: ctrl.signal });
+    const predict = !!rv.predict;
+    if (rv.src === "photo") res = await AI.analyzePhoto(rv.files, { hint: hint || "", signal: ctrl.signal, predict });
+    else res = await AI.analyzeText(hint ? `${rv.text}\n(Précision : ${hint})` : rv.text, { signal: ctrl.signal, predict });
     if (SH.ctrl !== ctrl || RV !== rv) return; // annulé / remplacé entre-temps
     SH.ctrl = null;
     rv.name = String((res && res.name) || "Plat").slice(0, 60);
@@ -811,24 +814,26 @@ async function analyse(hint) {
     rv.conf = res && CONF_TXT[res.confidence] ? res.confidence : null;
     rv.note = (res && res.note) || "";
     rv.hint = hint || "";
-    showReview();
+    rv.portion = null; // prédiction : recalculée sur le nouveau résultat
+    showResult();
   } catch (e) {
     if (SH.ctrl !== ctrl || RV !== rv) return;
     SH.ctrl = null;
-    if (e && e.name === "AbortError") { if (had) showReview(); else closeSheet(); return; }
+    if (e && e.name === "AbortError") { if (had) showResult(); else closeSheet(); return; }
     showError(e, had);
   }
 }
+const showResult = () => (RV.predict ? showPred() : showReview());
 function cancelAnalysis() {
   const c = SH.ctrl; SH.ctrl = null;
   if (c) c.abort();
-  if (RV && RV.items) showReview(); else if (RV && RV.files) showPrep(); else closeSheet();
+  if (RV && RV.items) showResult(); else if (RV && RV.files) showPrep(); else closeSheet();
 }
 function showLoading() {
   const top = RV.src === "photo"
     ? `<div class="hero scan"><img src="${RV.objUrl}" alt="Ton plat">${demoTag()}</div>`
     : `<div class="quote">« ${esc(RV.text)} »</div>`;
-  $("shTitle").textContent = RV.src === "photo" ? "Photo du plat" : "Décrire le plat";
+  $("shTitle").textContent = RV.predict ? "Prédiction" : RV.src === "photo" ? "Photo du plat" : "Décrire le plat";
   setSheet(`${top}
       <div class="load-t" id="ldT" aria-live="polite">${LOAD_MSG[0][1]}</div>
       <div class="load-s"><span id="ldS">0 s</span> · en général 5 à 15 secondes</div>
@@ -855,8 +860,9 @@ function showError(e, had) {
       <div class="btncol">
         ${keyIssue ? `<button class="primary" id="erKey">Vérifier mes réglages Groq</button>` : `<button class="primary" id="erRetry">Réessayer</button>`}
         ${had ? `<button id="erBack">Revenir au résultat précédent</button>` : ""}
+        ${RV.predict ? `<button id="pdEdit">Modifier ma demande</button>` : `
         ${RV.src === "photo" ? `<button id="erText">Décrire le plat à la place</button>` : ""}
-        <button id="erManual">Saisir aliment par aliment</button>
+        <button id="erManual">Saisir aliment par aliment</button>`}
       </div>`, "");
 }
 
@@ -955,6 +961,133 @@ function editPlat(foods, e) {
   $("rvIngs").open = true;
 }
 
+/* ================= PRÉDICTION : combien de grammes se servir sans dépasser X kcal ================= */
+// L'IA chiffre le plat ENTIER (photo) ou la description ; densité = kcal totales ÷ grammes totaux.
+// Portion max = budget ÷ densité, arrondie à 5 g en dessous (pour ne jamais dépasser le budget).
+const floor5 = (g) => Math.floor(g / 5) * 5;
+const leftToday = () => { const c = calc(cur); return c ? Math.floor((c.goal - c.eaten) / 10) * 10 : 0; };
+// « je veux pas dépasser 1000 cal » tapé dans la description => budget rempli tout seul
+const BUDGET_RE = /(?:d[ée]pass\w*|max\w*|plus de|moins de|budget|limite)\D{0,12}(\d[\d .]*)\s*(?:k?cal|calories?)\b/i;
+function sheetPredict() {
+  if (!aiReady()) return sheetNoKey();
+  const left = leftToday();
+  RV = { mode: "new", predict: true, prep: true, src: "text", files: [], urls: [], objUrl: null, text: "", hint: "", budget: left >= 50 ? left : null };
+  openSheet("Prédiction");
+  showPredPrep();
+}
+function showPredPrep() {
+  stopTimer();
+  RV.prep = true;
+  $("shTitle").textContent = "Prédiction";
+  const n = RV.files.length;
+  const shots = RV.urls.map((u, i) => `<div class="sh"><img src="${u}" alt="Photo ${i + 1}"><button type="button" data-rmshot="${i}" aria-label="Retirer cette photo">✕</button></div>`).join("");
+  const add = n < 3 ? `<label class="add${n ? "" : " solo"}" for="addInput" role="button"><b>+</b>${n ? "Emballage, étiquette…" : "Photo du plat (facultatif)"}</label>` : "";
+  const left = leftToday();
+  const chips = (left >= 50 ? [[left, `Il me reste ${fmt(left)}`]] : []).concat([500, 800, 1000].filter((v) => v !== left).map((v) => [v, fmt(v)]));
+  setSheet(`<p class="small muted" style="margin:0 0 10px">Avant de te servir : montre ou décris le plat, je te dis combien de grammes tu peux en prendre sans dépasser ton budget.</p>
+      <div class="shots">${shots}${add}</div>
+      <div class="lbl">Le plat</div>
+      <textarea id="pdText" rows="2" maxlength="300" placeholder="ex : lasagnes bolognaise maison (tu peux dicter avec le micro du clavier)">${esc(RV.text)}</textarea>
+      <div class="lbl">Je ne veux pas dépasser</div>
+      <div class="unit"><input id="pdBudget" inputmode="numeric" placeholder="ex : 1000" autocomplete="off" value="${RV.budget > 0 ? RV.budget : ""}" aria-label="Budget en kcal"><span>kcal</span></div>
+      <div class="chips">${chips.map(([v, t]) => `<button type="button" data-bud="${v}">${t}</button>`).join("")}</div>`,
+    `<button class="primary" id="pdGo">Calculer</button>`, true);
+  updPredGo();
+}
+function updPredGo() {
+  const b = $("pdGo"); if (!b) return;
+  b.disabled = !((RV.files.length || RV.text.trim().length >= 3) && RV.budget > 0);
+}
+function predGo() {
+  if (!RV || !RV.predict) return;
+  const t = RV.text.trim();
+  if ((!RV.files.length && t.length < 3) || !(RV.budget > 0)) return;
+  RV.prep = false; RV.items = null; // nouvelle demande : on oublie l'ancien résultat
+  RV.src = RV.files.length ? "photo" : "text";
+  RV.objUrl = RV.urls[0] || null;
+  if (RV.src === "photo") {
+    const f = RV.files[0];
+    RV.thumbP = Promise.resolve().then(() => AI.makeThumb(f, 160)).catch(() => null);
+    analyse(t); // le texte accompagne la photo comme précision
+  } else { RV.text = t; analyse(""); }
+}
+function predInfo() {
+  const totG = RV.items.reduce((s, it) => s + it.g, 0), totK = kcalSum(RV.items);
+  return { totG, totK, dens: totG > 0 ? (totK / totG) * 100 : 0 };
+}
+const FRAC = [[1 / 4, "¼"], [1 / 3, "⅓"], [1 / 2, "la moitié"], [2 / 3, "⅔"], [3 / 4, "¾"]];
+function fracTxt(r) {
+  const f = FRAC.find(([v]) => Math.abs(r - v) <= 0.035), pct = `${Math.round(r * 100)} %`;
+  return f ? `${f[1]} (${pct})` : pct;
+}
+function showPred() {
+  stopTimer();
+  RV.prep = false;
+  $("shTitle").textContent = "Prédiction";
+  const nameIn = `<textarea id="rvName" class="tname" rows="1" placeholder="Nom du plat" maxlength="60" autocomplete="off" aria-label="Nom du plat">${esc(RV.name || "")}</textarea>`;
+  const head = RV.src === "photo"
+    ? `<div class="hero"><img src="${RV.objUrl}" alt="Ton plat">${demoTag()}</div>`
+    : `<div class="quote">« ${esc(RV.text)} »</div>`;
+  setSheet(`${head}${nameIn}
+      <div class="lbl">Tu peux te servir au maximum</div>
+      <div class="tot"><b id="pdG">–</b><span class="u">g</span>${RV.conf ? `<span class="conf ${RV.conf}">${CONF_TXT[RV.conf]}</span>` : ""}</div>
+      <p class="note" id="pdSub"></p>
+      ${RV.note ? `<p class="note">${esc(RV.note)}</p>` : ""}
+      <div class="pd-ref" id="pdRef"></div>
+      <div class="field pd-ins"><label for="pdK">Mon budget</label>
+        <div class="unit"><input id="pdK" inputmode="numeric" autocomplete="off" value="${RV.budget > 0 ? RV.budget : ""}"><span>kcal</span></div></div>
+      <details class="ings"><summary><span>Détail de ta portion <span class="muted">(${RV.items.length})</span></span><span class="chev" aria-hidden="true">›</span></summary>
+        <div class="ing-list" id="pdList"></div></details>
+      <p class="prep-help" style="margin-top:12px">⚖️ Pose ton assiette sur une balance de cuisine, fais la tare, puis sers-toi jusqu'à <b id="pdG2">–</b>.</p>
+      <div class="lbl">Pas tout à fait ça ?</div>
+      <div class="re"><input id="rvHint" placeholder="Précise : végétariennes, sans fromage…" value="${esc(RV.hint || "")}" maxlength="200" autocomplete="off"><button type="button" id="rvRe">Ré-analyser</button></div>`,
+    `<div class="row"><button type="button" id="pdClose">Fermer</button><button type="button" class="primary" id="pdAdd">Ajouter au repas</button></div>`, true);
+  updPred();
+  fitName();
+}
+function updPred() {
+  if (!$("pdG")) return;
+  const P = predInfo(), b = RV.budget > 0 ? RV.budget : 0, none = P.dens < 1;
+  const g = !none && b ? floor5((b * 100) / P.dens) : 0, k = (g * P.dens) / 100;
+  RV.portion = g;
+  $("pdG").textContent = none ? "∞" : g ? fmt(g) : "–";
+  $("pdG2").textContent = g ? `${fmt(g)} g` : "–";
+  $("pdSub").textContent = none ? "Ce plat n'a quasiment pas de calories : sers-toi comme tu veux."
+    : g ? `= ${fmt(k)} kcal · ${fmt(P.dens)} kcal pour 100 g`
+    : `Indique ton budget ci-dessous · ${fmt(P.dens)} kcal pour 100 g`;
+  const what = RV.src === "photo" ? "Le plat entier" : "Ce que tu as décrit";
+  let ref = "";
+  if (g && P.totG > 0) {
+    ref = P.totK <= b
+      ? `✓ Tout tient dans ton budget : ${what.toLowerCase()} ≈ ${fmt(P.totG)} g = ${fmt(P.totK)} kcal, il te restera ${fmt(b - P.totK)} kcal.`
+      : `${what} ≈ ${fmt(P.totG)} g = ${fmt(P.totK)} kcal : ta part en est ≈ ${fracTxt(g / P.totG)}.`;
+    if (RV.conf === "basse") ref += `<br><b>Estimation incertaine :</b> garde une marge, vise plutôt ≈ ${fmt(floor5(g * 0.85))} g.`;
+  }
+  $("pdRef").innerHTML = ref;
+  $("pdRef").style.display = ref ? "" : "none";
+  const s = P.totG > 0 ? g / P.totG : 0;
+  $("pdList").innerHTML = RV.items.map((it) => {
+    const gi = it.g * s;
+    return `<div class="ing-r"><div class="in">${esc(it.n)}<small>${fmt(it.k100)} kcal/100 g</small>${it.src ? `<small>${srcHtml(it)}</small>` : ""}</div>
+      <b class="ik">${fmt(gi)}<small>g</small></b><b class="ik">${fmt((gi * it.k100) / 100)}<small>kcal</small></b></div>`;
+  }).join("");
+  $("pdAdd").disabled = !g;
+  $("pdAdd").textContent = g ? `Ajouter ${fmt(g)} g` : "Ajouter au repas";
+}
+// ajoute la portion prédite au repas du jour (ingrédients mis à l'échelle)
+async function predAdd() {
+  const rv = RV, P = predInfo(), g = rv.portion;
+  if (!(g > 0) || !(P.totG > 0)) return;
+  const s = g / P.totG;
+  const items = rv.items.map((it) => srcOf({ n: it.n, g: Math.round(it.g * s * 10) / 10, k100: it.k100 }, it)).filter((it) => it.g > 0);
+  if (!items.length) return;
+  $("pdAdd").disabled = true;
+  const photo = rv.src === "photo" ? okPhoto(await rv.thumbP) : null;
+  if (RV !== rv) return;
+  closeSheet();
+  addPlat({ type: "plat", n: (rv.name || "").trim() || "Plat", photo, items, at: Date.now() });
+}
+
 /* -- événements de la feuille -- */
 $("sheetBg").addEventListener("click", () => { if (!SH.locked) closeSheet(); });
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && $("sheet").classList.contains("on")) { if (SH.ctrl) cancelAnalysis(); else closeSheet(); } });
@@ -968,6 +1101,7 @@ $("sheet").addEventListener("click", (ev) => {
   }
   const b = ev.target.closest("button"); if (!b) return;
   if (b.dataset.f) { RV.factor = +b.dataset.f; renderRvItems(); return; }
+  if (b.dataset.bud) { RV.budget = +b.dataset.bud; $("pdBudget").value = RV.budget; updPredGo(); return; }
   if (b.dataset.rm) { RV.items.splice(+b.dataset.rm, 1); renderRvItems(); return; }
   if (b.dataset.rmshot) {
     const i = +b.dataset.rmshot;
@@ -982,7 +1116,11 @@ $("sheet").addEventListener("click", (ev) => {
     case "rvRe": analyse($("rvHint").value.trim()); break;
     case "rvDel": { const { foods, entry } = RV; closeSheet(); removeEntry(foods, entry, entry.n); break; }
     case "erRetry": analyse(RV.lastHint); break;
-    case "erBack": showReview(); break;
+    case "erBack": showResult(); break;
+    case "pdGo": predGo(); break;
+    case "pdAdd": predAdd(); break;
+    case "pdClose": closeSheet(); break;
+    case "pdEdit": showPrep(); break;
     case "erText": closeSheet(); sheetDescribe(); break;
     case "erKey": case "nkGo": closeSheet(); goAiSettings(); break;
     case "erManual": case "nkManual": closeSheet(); go("jour"); openManual(true); break;
@@ -998,6 +1136,14 @@ $("sheet").addEventListener("input", (ev) => {
   else if (t.id === "rvAdd") rvSuggest();
   else if (t.id === "prHint") RV.hint = t.value;
   else if (t.id === "dsText") $("dsGo").disabled = t.value.trim().length < 3;
+  else if (t.id === "pdText") {
+    RV.text = t.value;
+    const m = BUDGET_RE.exec(t.value), v = m ? num(m[1].replace(/[\s.]/g, "")) : null;
+    if (v >= 50 && v <= 10000) { RV.budget = Math.round(v); $("pdBudget").value = RV.budget; }
+    updPredGo();
+  }
+  else if (t.id === "pdBudget") { RV.budget = num(t.value); updPredGo(); }
+  else if (t.id === "pdK") { RV.budget = num(t.value); updPred(); }
   else if (t.dataset.gi != null) {
     const v = num(t.value), it = RV.items[+t.dataset.gi];
     if (it) { it.g = v != null && v >= 0 ? v / RV.factor : 0; updRvTotal(); }
@@ -1006,7 +1152,8 @@ $("sheet").addEventListener("input", (ev) => {
 $("sheet").addEventListener("keydown", (ev) => {
   if (ev.key !== "Enter") return;
   if (ev.target.id === "rvHint") { ev.preventDefault(); analyse(ev.target.value.trim()); }
-  else if (ev.target.id === "rvName" || ev.target.dataset.gi != null) { ev.preventDefault(); ev.target.blur(); }
+  else if (ev.target.id === "pdBudget") { ev.preventDefault(); predGo(); }
+  else if (ev.target.id === "rvName" || ev.target.id === "pdK" || ev.target.dataset.gi != null) { ev.preventDefault(); ev.target.blur(); }
 });
 
 /* ================= MOIS ================= */

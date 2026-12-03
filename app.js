@@ -5,10 +5,26 @@ const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
 const okPhoto = (p) => (typeof p === "string" && /^data:image\/(jpeg|png|webp);base64,[a-z0-9+/=]+$/i.test(p) ? p : null);
+// recette : un nom, des ingrédients {n, g, k100}, des étapes ; la photo n'est gardée que si elle vient de Wikimedia
+function okRecipe(r) {
+  if (!r || typeof r !== "object" || typeof r.name !== "string" || !Array.isArray(r.ing) || !Array.isArray(r.steps)) return false;
+  r.ing = r.ing.filter((it) => it && typeof it.n === "string" && Number(it.g) > 0 && Number.isFinite(Number(it.k100)));
+  r.steps = r.steps.filter((x) => typeof x === "string");
+  if (r.pic !== undefined && r.pic !== "" && !okPic(r.pic)) delete r.pic;
+  if (!(Number(r.kcal) > 0)) r.kcal = Math.round(kcalOf({ type: "plat", items: r.ing })) || 800;
+  if (typeof r.id !== "string") r.id = "r" + Math.random().toString(36).slice(2, 9);
+  return r.ing.length > 0;
+}
+const PIC_RE = /^https:\/\/(upload|thumb)\.wikimedia\.org\/[^\s"<>\\]+$/;
+const okPic = (u) => typeof u === "string" && u.length < 600 && PIC_RE.test(u);
 function sanitize(d) {
   const out = { profile: null, days: {}, custom: [], ...d };
   if (!out.days || typeof out.days !== "object" || Array.isArray(out.days)) out.days = {};
   if (!Array.isArray(out.custom)) out.custom = [];
+  // recettes : la dernière liste proposée + les recettes gardées
+  const rc = out.rc && typeof out.rc === "object" ? out.rc : {};
+  const okList = (l) => (Array.isArray(l) ? l.filter(okRecipe) : []);
+  out.rc = { saved: okList(rc.saved), last: rc.last && typeof rc.last === "object" && okList(rc.last.plats).length ? { ...rc.last, plats: okList(rc.last.plats) } : null };
   for (const k of Object.keys(out.days)) {
     const v = out.days[k];
     if (!v || typeof v !== "object") { delete out.days[k]; continue; }
@@ -27,7 +43,7 @@ function load() {
     const d = JSON.parse(localStorage.getItem(KEY));
     if (d && typeof d === "object") return sanitize(d);
   } catch (e) {}
-  return { profile: null, days: {}, custom: [] };
+  return sanitize({});
 }
 let S = load();
 let carryCache = {}; // report des dépassements, recalculé après chaque modification
@@ -330,6 +346,7 @@ function go(v) {
   window.scrollTo(0, 0);
   if (v === "jour") renderDay();
   if (v === "mois") renderMonth();
+  if (v === "recettes") renderRecettes();
   if (v === "aliments") renderDb();
   if (v === "profil") renderProfile();
 }
@@ -1088,6 +1105,300 @@ async function predAdd() {
   addPlat({ type: "plat", n: (rv.name || "").trim() || "Plat", photo, items, at: Date.now() });
 }
 
+/* ================= RECETTES : des idées de plats pour mes calories (IA Groq + photos Wikimedia) ================= */
+// L'IA propose les plats et leurs ingrédients crus ; l'app recalcule les kcal à partir des ingrédients et ajuste
+// toutes les quantités dans la même proportion pour tomber sur le budget demandé.
+// Photos : Wikimedia Commons (gratuit, sans clé) — une photo d'exemple du plat, trouvée avec les mots-clés de l'IA.
+const RC = { ctrl: null, cur: null, fit: 0, tags: new Set(), err: null, timer: null, kcalTouched: false };
+const RC_TAGS = ["Rapide", "Riche en protéines", "Végétarien", "Sans four", "Petit budget", "Poisson"];
+const RC_LOAD = [[0, "Je cherche des idées de plats…"], [3, "J'écris les recettes…"], [7, "Je calcule les calories…"], [14, "Encore un instant…"], [30, "C'est plus long que d'habitude…"]];
+const rcRound = (g) => (g >= 30 ? Math.round(g / 5) * 5 : g >= 5 ? Math.round(g) : Math.round(g * 2) / 2);
+const protOf = (ing) => ing.reduce((s, it) => s + (Number(it.g) * (Number(it.p100) || 0)) / 100, 0);
+// ingrédients mis à l'échelle pour viser `target` kcal (facteur borné : ni une miette, ni un festin)
+function rcScale(r, target) {
+  const raw = kcalSum(r.ing);
+  const f = raw > 0 && target > 0 ? Math.min(3, Math.max(0.3, target / raw)) : 1;
+  return r.ing.map((it) => ({ n: it.n, g: rcRound(Number(it.g) * f), k100: Number(it.k100), p100: Number(it.p100) || 0 }));
+}
+const rcFind = (id) => (S.rc.last ? S.rc.last.plats : []).concat(S.rc.saved).find((r) => r.id === id);
+const isSaved = (r) => S.rc.saved.some((x) => x.id === r.id);
+
+/* -- photos (Wikimedia Commons) -- */
+const PIC_KEY = "suivi-calories-photos"; // mots-clés -> photo trouvée (à part : jamais exporté)
+let picMem = null;
+function pics() {
+  if (!picMem) { try { picMem = JSON.parse(localStorage.getItem(PIC_KEY)) || {}; } catch (e) { picMem = {}; } }
+  return picMem;
+}
+function savePics() {
+  const k = Object.keys(picMem);
+  if (k.length > 300) k.slice(0, k.length - 300).forEach((x) => delete picMem[x]);
+  try { localStorage.setItem(PIC_KEY, JSON.stringify(picMem)); } catch (e) {}
+}
+// -> adresse de la photo, "" si rien trouvé, null si pas de réseau (on réessaiera plus tard)
+async function wikiPic(q) {
+  const u = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6&gsrlimit=8"
+    + "&prop=imageinfo&iiprop=url|mime&iiurlwidth=640&gsrsearch=" + encodeURIComponent("filetype:bitmap " + q);
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(u, { signal: ctl.signal });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const pages = Object.values((j && j.query && j.query.pages) || {}).sort((a, b) => a.index - b.index);
+    // la photo dont le titre reprend le plus de mots-clés (à égalité : l'ordre de la recherche)
+    const words = norm(q).split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+    let best = "", bestScore = 0;
+    for (const p of pages) {
+      const ii = p.imageinfo && p.imageinfo[0], title = norm(String(p.title || ""));
+      if (!ii || !/^image\/(jpeg|png|webp)$/.test(ii.mime) || /logo|map|icon|diagram|drawing|label|menu|packag|sign|recipe card/.test(title)) continue;
+      const url = String(ii.thumburl || "").split("?")[0];
+      const score = words.filter((w) => title.includes(w)).length;
+      if (okPic(url) && score > bestScore) { best = url; bestScore = score; }
+    }
+    return best;
+  } catch (e) { return null; } finally { clearTimeout(t); }
+}
+async function findPic(r) {
+  const w = String(r.img || "").split(" ").filter(Boolean);
+  const qs = [r.img, w.length > 2 ? w.slice(0, 2).join(" ") : "", r.name].filter((q, i, a) => q && a.indexOf(q) === i);
+  const mem = pics();
+  for (const q of qs) {
+    const key = norm(q);
+    let url = mem[key];
+    if (url === undefined) {
+      url = await wikiPic(q);
+      if (url === null) return undefined;
+      mem[key] = url; savePics();
+    }
+    if (url) return url;
+  }
+  return "";
+}
+const picInner = (r) => `<span class="ph${r.pic === undefined ? " wait" : ""}" aria-hidden="true">${esc(r.emoji || "🍽️")}</span>${okPic(r.pic) ? `<img src="${esc(r.pic)}" alt="">` : ""}`;
+function showPic(r) {
+  document.querySelectorAll(`[data-pid="${r.id}"]`).forEach((el) => {
+    const ph = el.querySelector(".ph"); if (ph) ph.classList.remove("wait");
+    if (okPic(r.pic) && !el.querySelector("img")) el.insertAdjacentHTML("beforeend", `<img src="${esc(r.pic)}" alt="">`);
+  });
+}
+const picBusy = new Set();
+function loadPics(list) {
+  for (const r of list) {
+    if (r.pic !== undefined || picBusy.has(r.id)) continue;
+    picBusy.add(r.id);
+    findPic(r).then((url) => {
+      picBusy.delete(r.id);
+      if (url === undefined) return showPic({ ...r, pic: "" }); // hors ligne : l'emoji, on réessaiera
+      // la même recette peut être à la fois dans la liste et dans « gardées »
+      (S.rc.last ? S.rc.last.plats : []).concat(S.rc.saved).filter((x) => x.id === r.id).forEach((x) => (x.pic = url));
+      r.pic = url; save(); showPic(r);
+    });
+  }
+}
+// photo qui ne charge pas : on laisse l'emoji
+document.addEventListener("error", (ev) => { const t = ev.target; if (t && t.tagName === "IMG" && t.closest("[data-pid]")) t.remove(); }, true);
+
+/* -- écran Recettes -- */
+function renderRecettes() {
+  const left = leftToday(), c = calc(cur);
+  if (!RC.kcalTouched) $("rcKcal").value = left >= 150 ? left : c && c.goal >= 150 ? Math.round(c.goal / 10) * 10 : "";
+  const v = num($("rcKcal").value);
+  const chips = (left >= 150 ? [[left, `Il me reste ${fmt(left)}`]] : []).concat([600, 800, 1000, 1200].filter((x) => x !== left).map((x) => [x, fmt(x)]));
+  $("rcBud").innerHTML = chips.map(([x, t]) => `<button type="button" data-rbud="${x}" class="${x === v ? "on" : ""}">${t}</button>`).join("");
+  $("rcTags").innerHTML = RC_TAGS.map((t) => `<button type="button" data-tag="${esc(t)}" class="${RC.tags.has(t) ? "on" : ""}" aria-pressed="${RC.tags.has(t)}">${esc(t)}</button>`).join("");
+  renderRcOut();
+  renderRcSaved();
+}
+function rcCard(r) {
+  const ing = rcScale(r, r.kcal);
+  return `<button type="button" class="rcard" data-rc="${r.id}">
+      <span class="rimg pics" data-pid="${r.id}">${picInner(r)}<span class="rk">${fmt(kcalSum(ing))} kcal</span></span>
+      <span class="rbody"><b>${esc(r.name)}</b>${r.desc ? `<span class="rd">${esc(r.desc)}</span>` : ""}
+        <span class="rmeta">${r.min ? `⏱ ${r.min} min · ` : ""}${fmt(protOf(ing))} g de protéines · ${ing.length} ingrédients</span></span>
+    </button>`;
+}
+function renderRcOut() {
+  const out = $("rcOut");
+  clearInterval(RC.timer); RC.timer = null;
+  if (RC.ctrl) {
+    out.innerHTML = `<div class="card"><div class="load-t" id="rcLdT" aria-live="polite">${RC_LOAD[0][1]}</div>
+        <div class="load-s"><span id="rcLdS">0 s</span> · en général 5 à 10 secondes</div><div class="prog"><i></i></div>
+        <button type="button" id="rcCancel" style="width:100%;margin-top:14px">Annuler</button></div>
+      <div class="rclist">${'<div class="rcard sk"><span class="rimg"></span><span class="rbody"><i></i><i></i><i style="width:60%"></i></span></div>'.repeat(2)}</div>`;
+    const t0 = Date.now();
+    RC.timer = setInterval(() => {
+      const el = $("rcLdS"); if (!el) { clearInterval(RC.timer); return; }
+      const sec = Math.floor((Date.now() - t0) / 1000);
+      el.textContent = `${sec} s`;
+      $("rcLdT").textContent = RC_LOAD.filter(([x]) => sec >= x).pop()[1];
+    }, 500);
+    return;
+  }
+  if (RC.err) {
+    const e = RC.err, keyIssue = e.code ? SETTINGS_ERR.includes(e.code) : /clé|modèle/i.test(e.message || "");
+    out.innerHTML = `<div class="card"><div class="status bad" style="margin-top:0">${esc(e.message || "Impossible de trouver des plats. Réessaie.")}</div>
+      <button type="button" class="primary" id="${keyIssue ? "rcKey" : "rcRetry"}" style="margin-top:12px">${keyIssue ? "Vérifier mes réglages Groq" : "Réessayer"}</button></div>`;
+    return;
+  }
+  if (!aiReady() && !S.rc.last) {
+    out.innerHTML = `<div class="card nokey"><div class="big">👨‍🍳</div><p><b>Active les idées de recettes</b></p>
+      <p class="muted small">L'IA (Groq) te propose des plats qui tiennent dans tes calories, avec la recette. Ajoute d'abord ta clé Groq dans le Profil : c'est gratuit et ça ne se fait qu'une fois.</p>
+      <button type="button" class="primary" id="rcKey" style="margin-top:8px">Ajouter ma clé Groq</button></div>`;
+    return;
+  }
+  const L = S.rc.last;
+  if (!L) { out.innerHTML = ""; return; }
+  out.innerHTML = `<h2 class="rc-h">${L.plats.length} idée${L.plats.length > 1 ? "s" : ""} pour ${fmt(L.kcal)} kcal${aiDemo() ? " · démo" : ""}</h2>
+    ${L.wish ? `<p class="small muted rc-wish">« ${esc(L.wish)} »</p>` : ""}
+    <div class="rclist">${L.plats.map(rcCard).join("")}</div>
+    <button type="button" id="rcMore" class="rc-more">↻ Autres idées</button>
+    <p class="credit">Photos d'exemple : Wikimedia Commons</p>`;
+  loadPics(L.plats);
+}
+function renderRcSaved() {
+  const list = S.rc.saved;
+  $("rcSavedCard").style.display = list.length ? "" : "none";
+  $("rcSaved").innerHTML = list.map((r) => `
+    <button type="button" class="plat" data-rc="${r.id}" aria-label="${esc(r.name)}">
+      <span class="pi pics" data-pid="${r.id}">${picInner(r)}</span>
+      <span class="nm">${esc(r.name)}</span><span class="kc">${fmt(kcalSum(rcScale(r, r.kcal)))} kcal</span>
+    </button>`).join("");
+  loadPics(list);
+}
+async function rcAsk(more) {
+  if (!aiReady()) { RC.err = null; renderRcOut(); return; }
+  const kcal = Math.round(num($("rcKcal").value) || 0);
+  if (!(kcal >= 150 && kcal <= 5000)) { toast("Indique tes calories (entre 150 et 5 000)"); $("rcKcal").focus(); return; }
+  const wish = [...RC.tags, $("rcWish").value.trim()].filter(Boolean).join(", ");
+  const L = S.rc.last;
+  const avoid = more && L ? (L.seen || []).concat(L.plats.map((r) => r.name)).slice(-16) : [];
+  if (RC.ctrl) RC.ctrl.abort();
+  const ctrl = new AbortController();
+  RC.ctrl = ctrl; RC.err = null;
+  renderRcOut();
+  $("rcOut").scrollIntoView({ behavior: "smooth", block: "start" });
+  try {
+    const res = await AI.suggestRecipes({ kcal, count: 4, wish, avoid, signal: ctrl.signal });
+    if (RC.ctrl !== ctrl) return;
+    const at = Date.now().toString(36);
+    S.rc.last = { kcal, wish, seen: avoid, plats: res.plats.map((p, i) => ({ ...p, id: at + i, kcal })) };
+    save();
+  } catch (e) {
+    if (RC.ctrl !== ctrl) return;
+    if (!(e && e.name === "AbortError")) RC.err = e || new Error("Impossible de trouver des plats.");
+  }
+  RC.ctrl = null;
+  renderRcOut();
+}
+
+/* -- fiche recette (feuille) -- */
+function rcOpen(r) {
+  RV = null;
+  RC.cur = r;
+  RC.fit = r.kcal;
+  openSheet("Recette");
+  rcShow();
+}
+function rcShow() {
+  const r = RC.cur, left = leftToday();
+  const chips = [[r.kcal, `${fmt(r.kcal)} (prévu)`]].concat(left >= 150 && left !== r.kcal ? [[left, `Il me reste ${fmt(left)}`]] : []);
+  setSheet(`<div class="hero rhero pics" data-pid="${r.id}">${picInner(r)}</div>
+      <div class="rtitle">${esc(r.name)}</div>
+      ${r.desc ? `<p class="note">${esc(r.desc)}</p>` : ""}
+      <div class="tot" style="margin-top:12px"><b id="rcK">–</b><span class="u">kcal</span>${r.min ? `<span class="conf rtime">⏱ ${r.min} min</span>` : ""}</div>
+      <p class="note" id="rcP"></p>
+      <div class="field pd-ins"><label for="rcFit">Ajuster les quantités pour</label>
+        <div class="unit"><input id="rcFit" inputmode="numeric" autocomplete="off" value="${r.kcal}" aria-label="Calories voulues"><span>kcal</span></div>
+        <div class="chips">${chips.map(([v, t]) => `<button type="button" data-rfit="${v}">${t}</button>`).join("")}</div></div>
+      <div class="lbl">Ingrédients pour 1 personne <span class="h2sub">· pesés crus</span></div>
+      <div class="rc-ings" id="rcIngs"></div>
+      <div class="lbl">Préparation</div>
+      <ol class="rsteps">${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+      ${okPic(r.pic) ? `<p class="prep-help">Photo d'exemple (Wikimedia Commons) : ton assiette peut être un peu différente.</p>` : ""}`,
+    `<div class="row"><button type="button" id="rcSave">${isSaved(r) ? "★ Gardée" : "☆ Garder"}</button><button type="button" class="primary" id="rcAdd">J'ai mangé ça</button></div>`);
+  loadPics([r]);
+  rcUpd();
+}
+function rcUpd() {
+  if (!$("rcIngs")) return;
+  const ing = rcScale(RC.cur, RC.fit > 0 ? RC.fit : RC.cur.kcal), k = kcalSum(ing);
+  $("rcIngs").innerHTML = ing.map((it) => `<div class="ing-r"><div class="in">${esc(it.n)}<small>${fmt(it.k100)} kcal/100 g</small></div>
+      <b class="ik">${fmt1(it.g)}<small>g</small></b><b class="ik">${fmt(kcalOf(it))}<small>kcal</small></b></div>`).join("");
+  $("rcK").textContent = fmt(k);
+  const c = calc(cur), left = c ? c.goal - c.eaten : null;
+  let t = `${fmt(protOf(ing))} g de protéines`;
+  if (left != null) t += left <= 0 ? " · ton objectif du jour est déjà atteint" : k <= left ? ` · il te restera ${fmt(left - k)} kcal aujourd'hui` : ` · ${fmt(k - left)} kcal de plus que ce qu'il te reste aujourd'hui`;
+  $("rcP").textContent = t;
+  document.querySelectorAll("[data-rfit]").forEach((b) => b.classList.toggle("on", +b.dataset.rfit === RC.fit));
+}
+// la photo de la recette devient la miniature du plat (si elle se télécharge vite)
+async function picThumb(url) {
+  if (!okPic(url) || !aiOk()) return null;
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 5000);
+  try {
+    const r = await fetch(url, { signal: ctl.signal });
+    return r.ok ? okPhoto(await AI.makeThumb(await r.blob(), 160)) : null;
+  } catch (e) { return null; } finally { clearTimeout(t); }
+}
+async function rcAdd() {
+  const r = RC.cur; if (!r) return;
+  const items = rcScale(r, RC.fit > 0 ? RC.fit : r.kcal).map((it) => ({ n: it.n, g: it.g, k100: it.k100 })).filter((it) => it.g > 0);
+  if (!items.length) return;
+  $("rcAdd").disabled = true;
+  const photo = await picThumb(r.pic);
+  if (RC.cur !== r) return;
+  closeSheet();
+  go("jour");
+  addPlat({ type: "plat", n: r.name, photo, items, at: Date.now() });
+}
+function rcToggleSave() {
+  const r = RC.cur; if (!r) return;
+  const i = S.rc.saved.findIndex((x) => x.id === r.id);
+  if (i >= 0) S.rc.saved.splice(i, 1);
+  else { S.rc.saved.unshift(JSON.parse(JSON.stringify(r))); S.rc.saved.length = Math.min(S.rc.saved.length, 30); }
+  save();
+  $("rcSave").textContent = i >= 0 ? "☆ Garder" : "★ Gardée";
+  toast(i >= 0 ? "Recette retirée de tes recettes gardées" : "Recette gardée");
+  renderRcSaved();
+}
+
+$("v-recettes").addEventListener("click", (ev) => {
+  const card = ev.target.closest("[data-rc]");
+  if (card) { const r = rcFind(card.dataset.rc); if (r) rcOpen(r); return; }
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.dataset.rbud) { $("rcKcal").value = b.dataset.rbud; RC.kcalTouched = true; renderRecettes(); return; }
+  if (b.dataset.tag) {
+    const t = b.dataset.tag;
+    if (RC.tags.has(t)) RC.tags.delete(t); else RC.tags.add(t);
+    b.classList.toggle("on", RC.tags.has(t)); b.setAttribute("aria-pressed", RC.tags.has(t));
+    return;
+  }
+  switch (b.id) {
+    case "rcGo": case "rcRetry": rcAsk(false); break;
+    case "rcMore": rcAsk(true); break;
+    case "rcCancel": { const c = RC.ctrl; RC.ctrl = null; if (c) c.abort(); renderRcOut(); break; }
+    case "rcKey": goAiSettings(); break;
+  }
+});
+$("rcKcal").addEventListener("input", () => {
+  RC.kcalTouched = true;
+  const v = num($("rcKcal").value);
+  $("rcBud").querySelectorAll("button").forEach((b) => b.classList.toggle("on", +b.dataset.rbud === v));
+});
+["rcKcal", "rcWish"].forEach((id) => $(id).addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); ev.target.blur(); rcAsk(false); } }));
+$("sheet").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b || !RC.cur || !$("rcIngs")) return;
+  if (b.dataset.rfit) { RC.fit = +b.dataset.rfit; $("rcFit").value = RC.fit; rcUpd(); return; }
+  if (b.id === "rcAdd") rcAdd();
+  else if (b.id === "rcSave") rcToggleSave();
+});
+$("sheet").addEventListener("input", (ev) => {
+  if (ev.target.id !== "rcFit" || !RC.cur) return;
+  const v = num(ev.target.value);
+  RC.fit = v >= 50 && v <= 6000 ? Math.round(v) : 0;
+  rcUpd();
+});
+
 /* -- événements de la feuille -- */
 $("sheetBg").addEventListener("click", () => { if (!SH.locked) closeSheet(); });
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && $("sheet").classList.contains("on")) { if (SH.ctrl) cancelAnalysis(); else closeSheet(); } });
@@ -1153,7 +1464,7 @@ $("sheet").addEventListener("keydown", (ev) => {
   if (ev.key !== "Enter") return;
   if (ev.target.id === "rvHint") { ev.preventDefault(); analyse(ev.target.value.trim()); }
   else if (ev.target.id === "pdBudget") { ev.preventDefault(); predGo(); }
-  else if (ev.target.id === "rvName" || ev.target.id === "pdK" || ev.target.dataset.gi != null) { ev.preventDefault(); ev.target.blur(); }
+  else if (ev.target.id === "rvName" || ev.target.id === "pdK" || ev.target.id === "rcFit" || ev.target.dataset.gi != null) { ev.preventDefault(); ev.target.blur(); }
 });
 
 /* ================= MOIS ================= */

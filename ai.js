@@ -9,6 +9,7 @@
   const STORE = "suivi-calories-ai"; // réglages séparés des données (jamais exportés)
   const API = "https://api.groq.com/openai/v1";
   const DEFAULT_MODEL = "qwen/qwen3.8-27b"; // seul modèle Groq avec vision (déc. 2026)
+  const RECIPE_MODEL = "openai/gpt-oss-120b"; // recettes (texte seul) : plus fort en cuisine, quota séparé
   // délais : 60 s par analyse, 15 s pour le test de clé (dans CFG pour les tests)
   const MAX_SIDE = 1280; // côté max de la photo envoyée (px) — Groq compte 2 048 tokens par image
   const JPEG_Q = 0.82;
@@ -17,7 +18,7 @@
   // effort "none" : ~1,5 s et ~270 tokens de sortie par photo. L'offre gratuite Groq limite la SORTIE à
   // 1 000 tokens/minute (OTPM) : avec "low" (~1 000 tokens dont ~700 de réflexion) une 2e analyse dans la
   // minute serait refusée. Le champ "analyse" du JSON sert de courte réflexion à la place.
-  const CFG = { effort: "none", maxTokensNone: 640, maxTokens: 2500, retryWaitMax: 25, timeoutMs: 60000, testTimeoutMs: 15000 };
+  const CFG = { effort: "none", maxTokensNone: 640, maxTokens: 2500, recipeTokens: 4000, retryWaitMax: 25, timeoutMs: 60000, testTimeoutMs: 15000 };
 
   /* ---------- petits utilitaires ---------- */
   const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
@@ -230,17 +231,19 @@
       b.temperature = f.effort === "none" ? 0.3 : 0.6;
       // Groq réserve ~max_completion_tokens sur la limite de sortie par minute (1 000 en gratuit) :
       // 640 laisse passer 2 analyses d'affilée (sortie réelle : 190–300 tokens)
-      b.max_completion_tokens = f.effort === "none" ? CFG.maxTokensNone : CFG.maxTokens;
+      b.max_completion_tokens = f.maxTok || (f.effort === "none" ? CFG.maxTokensNone : CFG.maxTokens);
+      if (f.temp != null) b.temperature = f.temp;
     }
-    if (f.json) b.response_format = f.schema ? { type: "json_schema", json_schema: { name: "repas", strict: true, schema: SCHEMA } } : { type: "json_object" };
+    if (f.json) b.response_format = f.schema ? { type: "json_schema", json_schema: { name: f.sname || "repas", strict: true, schema: f.sobj || SCHEMA } } : { type: "json_object" };
     if (f.reasoning) Object.assign(b, reasoningParams(model, f.effort));
     return b;
   }
 
   // envoie la requête ; se rabat sur des paramètres plus simples si le modèle en refuse un,
   // attend puis réessaie après une limite de débit courte (≤ 25 s au total) ou une panne passagère
-  async function complete(st, content, dl) {
-    const f = { json: true, schema: true, reasoning: true, sampling: true, effort: CFG.effort };
+  // extra : réglages propres à une demande (schéma, tokens max, température) — cf. suggestRecipes
+  async function complete(st, content, dl, extra) {
+    const f = { json: true, schema: true, reasoning: true, sampling: true, effort: CFG.effort, ...(extra || {}) };
     let waitedMs = 0, rateRetries = 0, serverRetries = 0, failedTries = 0;
     for (let attempt = 1; attempt <= 6; attempt++) {
       const res = await net(API + "/chat/completions", {
@@ -556,6 +559,22 @@ ${RULES}`;
       confidence: "moyenne",
       note: "Mode démo : plat d'exemple (un moule entier), rien n'a été analysé.",
     },
+    recipes: {
+      plats: [
+        { name: "Poulet curry coco, riz et brocolis", emoji: "🍛", desc: "Un curry doux et crémeux, prêt en 25 minutes.", min: 25, img: "chicken curry rice",
+          ing: [{ n: "Blanc de poulet", g: 200, k100: 110, p100: 23 }, { n: "Riz basmati (sec)", g: 90, k100: 350, p100: 8 }, { n: "Lait de coco", g: 100, k100: 180, p100: 2 },
+            { n: "Brocolis", g: 200, k100: 34, p100: 3 }, { n: "Oignon", g: 60, k100: 40, p100: 1 }, { n: "Huile d'olive", g: 10, k100: 900, p100: 0 }],
+          steps: ["Fais cuire le riz 11 min dans l'eau bouillante salée.", "Coupe le poulet en dés et l'oignon en lamelles.", "Fais dorer l'oignon puis le poulet 6 min dans l'huile à feu vif.", "Ajoute le curry et le lait de coco, laisse mijoter 8 min à feu doux.", "Cuis les brocolis 6 min à la vapeur et sers le tout ensemble."] },
+        { name: "Saumon au four, pommes de terre et haricots verts", emoji: "🐟", desc: "Saumon fondant et légumes rôtis, tout sur la même plaque.", min: 35, img: "baked salmon potatoes",
+          ing: [{ n: "Pavé de saumon", g: 150, k100: 200, p100: 20 }, { n: "Pommes de terre", g: 300, k100: 80, p100: 2 }, { n: "Haricots verts", g: 200, k100: 30, p100: 2 },
+            { n: "Huile d'olive", g: 10, k100: 900, p100: 0 }, { n: "Citron", g: 30, k100: 30, p100: 1 }],
+          steps: ["Préchauffe le four à 200 °C.", "Coupe les pommes de terre en quartiers, mélange-les avec la moitié de l'huile et enfourne 20 min.", "Ajoute le saumon et les haricots verts sur la plaque avec le reste de l'huile.", "Enfourne encore 12 min, arrose de citron et sers."] },
+        { name: "Omelette aux champignons et salade", emoji: "🍳", desc: "Rapide et riche en protéines, parfaite les soirs pressés.", min: 15, img: "mushroom omelette",
+          ing: [{ n: "Œufs", g: 220, k100: 140, p100: 12.5 }, { n: "Champignons de Paris", g: 150, k100: 25, p100: 3 }, { n: "Emmental râpé", g: 30, k100: 380, p100: 28 },
+            { n: "Beurre", g: 10, k100: 745, p100: 1 }, { n: "Salade verte", g: 80, k100: 15, p100: 1 }, { n: "Pain complet", g: 80, k100: 250, p100: 9 }],
+          steps: ["Émince les champignons et fais-les revenir 5 min dans le beurre.", "Bats les œufs avec un peu de sel et de poivre.", "Verse les œufs sur les champignons, ajoute l'emmental et laisse prendre 3 min à feu moyen.", "Plie l'omelette et sers avec la salade et le pain."] },
+      ],
+    },
   };
 
   /* ---------- images : décodage, orientation EXIF, réduction ---------- */
@@ -781,6 +800,124 @@ ${RULES}`;
   const analyzePhoto = (file, opts) => analyze("photo", file, opts);
   const analyzeText = (text, opts) => analyze("text", text, opts);
 
+  /* ---------- recettes : des plats qui tiennent dans un budget de kcal ---------- */
+  const RECIPE_SCHEMA = {
+    type: "object",
+    properties: {
+      plats: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            name: { type: "string" }, emoji: { type: "string" }, desc: { type: "string" }, min: { type: "number" }, img: { type: "string" },
+            ing: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { n: { type: "string" }, g: { type: "number" }, k100: { type: "number" }, p100: { type: "number" } },
+                required: ["n", "g", "k100", "p100"],
+                additionalProperties: false,
+              },
+            },
+            steps: { type: "array", items: { type: "string" } },
+          },
+          required: ["name", "emoji", "desc", "min", "img", "ing", "steps"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["plats"],
+    additionalProperties: false,
+  };
+  function recipePrompt(kcal, n, wish, avoid) {
+    wish = clip(wish, 300);
+    avoid = (Array.isArray(avoid) ? avoid : []).map((x) => clip(x, 60)).filter(Boolean).slice(-16);
+    return `Tu es diététicien et chef cuisinier. Propose ${n} plats DIFFÉRENTS pour UN repas d'environ ${kcal} kcal pour UNE personne. C'est son seul vrai repas de la journée : il doit être copieux, rassasiant, riche en protéines et en légumes.
+Règles :
+- Plats simples à cuisiner à la maison, ingrédients de supermarché français, variés (viande, poisson, œufs, légumineuses… sauf envies contraires), jamais deux fois la même base.
+- "ing" : TOUS les ingrédients, y compris huile, beurre, sauce, fromage, pain. "g" = poids CRU en grammes pour une personne (ce qu'on pèse avant de cuisiner ; riz, pâtes, semoule, lentilles : poids SEC). "k100" = kcal pour 100 g de l'ingrédient cru (table Ciqual) ; "p100" = grammes de protéines pour 100 g cru.
+  Repères (cru) : riz 350, pâtes 355, semoule 360, lentilles sèches 330, pomme de terre 80, pain 270, blanc de poulet 110 (23 g de protéines), steak haché 5 % 125, bœuf à braiser 150, saumon 200, cabillaud 80, thon au naturel égoutté 115, œuf 140 (12,5 g), tofu 120, pois chiches cuits 140, huile 900, beurre 745, emmental 380, mozzarella 250, crème 15 % 165, lait de coco 180, légumes 20 à 40, avocat 160.
+- La somme des g × k100 ÷ 100 doit valoir ${kcal} kcal (± 5 %) : ajuste les quantités (féculents, protéines, matière grasse) et vérifie le total AVANT de répondre.
+- 3 à 10 ingrédients, noms courts en français (« Blanc de poulet », « Riz basmati (sec) »), sans sel, poivre, épices ni eau.
+- "steps" : 3 à 7 étapes courtes et concrètes (durées, température du four, feu doux/vif), à l'impératif.
+- "min" : temps total en minutes. "desc" : une phrase appétissante (100 caractères max). "emoji" : un seul emoji qui représente le plat.
+- "img" : 2 à 4 mots-clés EN ANGLAIS pour trouver une photo de ce plat (son nom courant, ex. « chicken curry rice », « salmon poke bowl »).${wish ? `\n\nENVIES DE L'UTILISATEUR — CHAQUE plat doit les respecter (elles priment sur la règle de variété) : un ingrédient cité (« j'ai du poulet ») est dans chaque plat ; « rapide » = 20 min maximum au total ; « végétarien » = ni viande ni poisson ; « sans four » = poêle ou casserole seulement.\n« ${wish} »` : ""}${avoid.length ? `\n\nNe propose pas ces plats déjà vus : ${avoid.join(" ; ")}.` : ""}
+Réponds uniquement avec un objet JSON {"plats": [...]}.`;
+  }
+  // nettoie la liste renvoyée par l'IA ; les kcal sont recalculées par l'app à partir des ingrédients
+  function sanitizeRecipes(o) {
+    const list = isObj(o) ? pick(o, ["plats", "recettes", "recipes", "dishes"]) : Array.isArray(o) ? o : null;
+    const out = [];
+    for (const r of Array.isArray(list) ? list : []) {
+      if (!isObj(r)) continue;
+      const name = cap(clip(pick(r, ["name", "nom", "plat"]), 60));
+      const ing = [];
+      for (const it of Array.isArray(pick(r, ["ing", "ingredients", "ingrédients"])) ? pick(r, ["ing", "ingredients", "ingrédients"]) : []) {
+        if (!isObj(it)) continue;
+        const n = cap(clip(pick(it, ["n", "name", "nom"]), 40));
+        const g = Math.round(toNum(pick(it, ["g", "grams", "grammes"])) * 10) / 10;
+        const k = Math.round(toNum(pick(it, ["k100", "kcal100"])));
+        let p = Math.round(toNum(pick(it, ["p100", "prot100"])) * 10) / 10;
+        if (!(p >= 0 && p <= 100)) p = 0;
+        if (n && g > 0 && g < 2000 && k >= 0 && k <= 950) ing.push({ n, g, k100: k, p100: p });
+      }
+      const steps = (Array.isArray(r.steps) ? r.steps : []).map((x) => clip(x, 240)).filter(Boolean).slice(0, 8);
+      if (!name || ing.length < 2 || !steps.length) continue;
+      if (out.some((x) => normTxt(x.name) === normTxt(name))) continue;
+      const min = Math.round(toNum(pick(r, ["min", "minutes", "temps"])));
+      const emo = String(pick(r, ["emoji"]) || "").trim();
+      out.push({
+        name,
+        emoji: emo && emo.length <= 8 && !/[a-z0-9<>&"]/i.test(emo) ? Array.from(emo).slice(0, 2).join("") : "🍽️",
+        desc: clip(pick(r, ["desc", "description"]), 140),
+        min: min >= 1 && min <= 480 ? min : null,
+        img: clip(String(pick(r, ["img", "image"]) || "").replace(/[^\p{L}\p{N} '-]/gu, " ").replace(/\s+/g, " "), 60),
+        ing: ing.slice(0, 12),
+        steps,
+      });
+    }
+    if (!out.length) throw fail("L'IA n'a pas proposé de plat exploitable. Réessaie.", { code: "empty" });
+    return out;
+  }
+  // opts : { kcal, count, wish, avoid: [noms déjà vus], signal } -> { plats: [...] }
+  async function suggestRecipes(opts) {
+    opts = isObj(opts) ? opts : {};
+    const signal = opts.signal || null;
+    if (signal && signal.aborted) throw abortError();
+    const kcal = Math.round(toNum(opts.kcal));
+    if (!(kcal >= 150 && kcal <= 5000)) throw fail("Indique un nombre de calories entre 150 et 5 000.", { code: "empty_input" });
+    const n = Math.min(6, Math.max(1, Math.round(toNum(opts.count)) || 4));
+    const st = getSettings();
+    if (!st.key) throw fail(NO_KEY, { code: "no_key" });
+    const t0 = now();
+    if (isDemoKey(st.key)) {
+      await sleep(1200, signal);
+      const r = { plats: sanitizeRecipes(JSON.parse(JSON.stringify(DEMO.recipes))).slice(0, n) };
+      Object.defineProperty(r, "_meta", { value: { demo: true, ms: Math.round(now() - t0) } });
+      return r;
+    }
+    const dl = deadline(signal, CFG.timeoutMs);
+    try {
+      const content = recipePrompt(kcal, n, opts.wish, opts.avoid);
+      const extra = { sname: "recettes", sobj: RECIPE_SCHEMA, maxTok: CFG.recipeTokens, temp: 0.8 };
+      let r, model = RECIPE_MODEL;
+      try { r = await complete({ key: st.key, model }, content, dl, extra); }
+      catch (e) {
+        // modèle des recettes retiré par Groq : on se rabat sur celui des photos
+        if (!(e && e.code === "model_not_found")) throw e;
+        model = st.model;
+        r = await complete(st, content, dl, extra);
+      }
+      const res = { plats: sanitizeRecipes(r.json).slice(0, n) };
+      Object.defineProperty(res, "_meta", { value: { ms: Math.round(now() - t0), usage: r.usage, model } });
+      return res;
+    } catch (e) {
+      throw dl.error(e);
+    } finally {
+      dl.done();
+    }
+  }
+
   /* ---------- test de la clé ---------- */
   // testKey() teste les réglages enregistrés ; testKey({ key, model }) teste des valeurs avant de les enregistrer
   async function testKey(over) {
@@ -824,7 +961,8 @@ ${RULES}`;
     makeThumb,
     analyzePhoto,
     analyzeText,
+    suggestRecipes,
     // outils internes exposés pour les tests (ne pas utiliser dans l'app)
-    _t: { CFG, extractJson, sanitize, apiError, retryAfter, exifOrientation, buildBody, photoPrompt, textPrompt, photoDataUrl, autoOrients, applyOrientation },
+    _t: { CFG, extractJson, sanitize, apiError, retryAfter, exifOrientation, buildBody, photoPrompt, textPrompt, photoDataUrl, autoOrients, applyOrientation, recipePrompt, sanitizeRecipes },
   };
 })();

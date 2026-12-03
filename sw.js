@@ -1,5 +1,5 @@
 // Cache hors-ligne. Change VERSION à chaque mise à jour du code pour forcer le rafraîchissement.
-const VERSION = "v6";
+const VERSION = "v7";
 const FILES = ["./", "./index.html", "./app.js", "./foods.js", "./ai.js", "./manifest.webmanifest",
   "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 

@@ -473,12 +473,15 @@ function renderMeal() {
   renderPlats();
   const d = day(cur);
   const el = $("mealList");
+  const mf = typeof mealFilter !== "undefined" && mealFilter;
+  const rows = d.foods.map((e, i) => [e, i]).filter(([e]) => { if (!mf) return true; const m = e.at ? minOf(e) : null; return m != null && m >= mf.lo && m < mf.hi; });
+  $("mealCard").querySelector("h2").textContent = mf ? "Dans ce repas" : "Repas du jour";
   // carte cachée quand le jour est vide : le bouton photo remonte juste sous l'anneau
-  $("mealCard").style.display = d.foods.length ? "" : "none";
-  if (!d.foods.length) { el.innerHTML = ""; return; }
-  const total = kcalSum(d.foods);
+  $("mealCard").style.display = rows.length ? "" : "none";
+  if (!rows.length) { el.innerHTML = ""; return; }
+  const total = kcalSum(rows.map(([e]) => e));
   const AV = ["var(--teal)", "var(--purple)", "var(--warn)", "var(--blue)", "var(--pink)", "var(--indigo)"];
-  el.innerHTML = d.foods.map((e, i) => isPlat(e) ? platRow(e, i) : `
+  el.innerHTML = rows.map(([e, i]) => isPlat(e) ? platRow(e, i) : `
     <div class="it">
       <span class="av" style="--c:${AV[(e.n || "?").charCodeAt(0) % AV.length]}" aria-hidden="true">${esc((e.n || "?").trim().charAt(0).toUpperCase())}</span>
       <div class="n daylink" data-edit="${i}"><div>${esc(e.n)}</div><div class="small muted">${fmt1(e.g)} g · ${fmt(e.k100)} kcal/100 g</div></div>
@@ -533,6 +536,7 @@ $("platsRow").addEventListener("click", (ev) => {
 });
 function addPlat(e) {
   const foods = day(cur, true).foods;
+  const fa = flowAt(); if (fa) e.at = fa;
   foods.push(e);
   let msg = `${e.n} ajouté · ${fmt(kcalOf(e))} kcal`;
   if (!save()) {
@@ -628,10 +632,17 @@ function mealPlan(k) {
   }
   const t0 = today(), now = k === t0 ? nowMin() : k < t0 ? Infinity : -Infinity;
   const remaining = c.goal - c.eaten;
-  for (const s of slots) s.st = s.eaten >= 1 ? "done" : now >= s.hi ? "past" : now >= s.lo && now >= s.t - 30 ? "now" : "next";
-  const pend = slots.filter((s) => s.st === "now" || s.st === "next");
+  // repas « en cours » : déjà commencé, pas fermé, et l'heure du repas suivant pas encore arrivée (photos par lot : pain, frites…)
+  const closed = Array.isArray(d.closed) ? d.closed : [];
+  slots.forEach((s, i) => {
+    s.i = i;
+    s.st = s.eaten >= 1 ? (now < s.hi && !closed.includes(i) ? "open" : "done") : now >= s.hi ? "past" : now >= s.lo && now >= s.t - 30 ? "now" : "next";
+  });
+  const pend = slots.filter((s) => s.st === "open" || s.st === "now" || s.st === "next");
   const wsum = pend.reduce((a, s) => a + s.w, 0);
-  for (const s of pend) s.kcal = remaining > 0 && wsum ? Math.round((remaining * s.w) / wsum / 10) * 10 : 0;
+  // ce qui reste + ce que le repas en cours a déjà mangé, partagé entre les repas restants ; on retire ce qui est déjà dans l'assiette
+  const pool = remaining + pend.reduce((a, s) => a + s.eaten, 0);
+  for (const s of pend) s.kcal = pool > 0 && wsum ? Math.max(0, Math.round(((pool * s.w) / wsum - s.eaten) / 10) * 10) : 0;
   return { c, n, W, B, first, last, slots, next: pend[0] || null, remaining, now, sl, u, gap: n > 1 ? (last - first) / (n - 1) : 0 };
 }
 // kcal prévues pour le prochain repas d'aujourd'hui (0 si rien) : proposé comme budget (prédiction, recettes)
@@ -678,7 +689,7 @@ function renderPlan() {
   const nx = p.next;
   if (nx) {
     const dt = nx.t - now;
-    const when = nx.st === "now" ? (dt > 0 ? `dans ${durTxt(dt)}` : dt > -20 ? "c'est l'heure" : `en retard de ${durTxt(-dt)}`) : `dans ${durTxt(dt)}`;
+    const when = nx.st === "open" ? `en cours · ${fmt(nx.eaten)} kcal notées` : nx.st === "now" ? (dt > 0 ? `dans ${durTxt(dt)}` : dt > -20 ? "c'est l'heure" : `en retard de ${durTxt(-dt)}`) : `dans ${durTxt(dt)}`;
     const kc = p.remaining <= 0
       ? `<b>0</b><span>objectif atteint</span>`
       : `<b>≈ ${fmt(nx.kcal)}</b><span>kcal</span>`;
@@ -690,7 +701,7 @@ function renderPlan() {
   }
 
   const rows = p.slots.map((s) => {
-    const kc = s.st === "done" ? `✓ ${fmt(s.eaten)} kcal` : s.st === "past" ? "sauté" : `≈ ${fmt(s.kcal)} kcal`;
+    const kc = s.st === "open" ? `${fmt(s.eaten)} · reste ≈ ${fmt(s.kcal)}` : s.st === "done" ? `✓ ${fmt(s.eaten)} kcal` : s.st === "past" ? "sauté" : `≈ ${fmt(s.kcal)} kcal`;
     return `<div class="sl ${s.st}"><span class="dot" aria-hidden="true"></span><span class="tm">${hm(s.t)}</span><span class="nm">${esc(s.name)}</span><span class="kc">${kc}</span></div>`;
   }).join("");
 
@@ -705,7 +716,7 @@ function renderPlan() {
 }
 $("planCard").addEventListener("click", (ev) => {
   const b = ev.target.closest("button"); if (!b) return;
-  if (b.dataset.meals) { sched().n = +b.dataset.meals; save(); renderPlan(); return; }
+  if (b.dataset.meals) { sched().n = +b.dataset.meals; delete day(cur, true).closed; save(); renderPlan(); return; }
   if (b.id === "plEdit") { planEdit = true; renderPlan(); }
   else if (b.id === "plCancel") { planEdit = false; renderPlan(); }
   else if (b.id === "plSave") {
@@ -729,6 +740,16 @@ setInterval(() => { if (document.visibilityState === "visible" && $("v-jour").cl
 const DAY_NODES = ["budgetCard", "planCard", "mealCard", "addCard", "actCard", "bodyCard"];
 const SHORT = { "Petit-déjeuner": "P'tit déj", "Déjeuner": "Déj", "Goûter": "Goûter", "Dîner": "Dîner", "Collation": "Collation", "Repas": "Repas" };
 let forceStep = null, flowKey = "", moreOpen = false, bilanAdd = false;
+let mealFilter = null; // { lo, hi } : la liste « Repas » ne montre que ce repas-là (étape repas)
+const minOf = (e) => { const dt = new Date(e.at); return iso(dt) === cur ? dt.getHours() * 60 + dt.getMinutes() : null; };
+// étape repas rouverte à la main (repas passé) : ce qu'on ajoute va dans CE repas, pas dans celui de l'heure actuelle
+function flowAt() {
+  if (!forceStep || !forceStep.startsWith("repas") || cur !== today() || !S.profile) return 0;
+  const s = mealPlan(cur).slots[+forceStep.slice(5)];
+  if (!s || (nowMin() >= s.lo && nowMin() < s.hi)) return 0;
+  const d = parseIso(cur); d.setHours(0, Math.round(s.t), 0, 0);
+  return d.getTime() + (Date.now() % 59000);
+}
 function arrange(parent, ids) {
   const nodes = ids.map($);
   const now = [...parent.children];
@@ -742,7 +763,7 @@ function daySteps() {
   st.push({ id: "pesee", label: "Pesée", done: !!d.weight, skip: u.weighSkip === cur || (!d.weight && now >= 12 * 60) });
   if (parseIso(cur).getDay() === 0) st.push({ id: "corps", label: "Mesures", done: u.bodyDone === cur, skip: u.bodySkip === cur });
   const full = p.remaining <= 0;
-  p.slots.forEach((s, i) => st.push({ id: "repas" + i, label: SHORT[s.name] || s.name, slot: s, done: s.st === "done", skip: s.st === "past" || (full && s.st !== "done") }));
+  p.slots.forEach((s, i) => st.push({ id: "repas" + i, label: SHORT[s.name] || s.name, slot: s, done: s.st === "done", skip: s.st === "past" || (full && s.st !== "done" && s.st !== "open") }));
   st.push({ id: "activite", label: "Activité", done: u.actDone === cur, skip: u.actSkip === cur || now < 18 * 60, later: now < 18 * 60 });
   st.push({ id: "bilan", label: "Bilan", done: false, skip: false });
   let curI = st.findIndex((x) => !x.done && !x.skip);
@@ -777,7 +798,8 @@ function stepHead(s, p, d) {
   if (s.slot) {
     const sl = s.slot, now = nowMin(), dt = sl.t - now;
     let kick, budget;
-    if (sl.st === "done") { kick = "Repas noté ✓"; budget = `<div class="st-budget"><b>${fmt(sl.eaten)}</b><span>kcal mangées</span></div>`; }
+    if (sl.st === "open") { kick = "Repas en cours"; budget = `<div class="st-budget"><b>${fmt(sl.eaten)}</b><span>kcal notées · reste ≈ <b class="g">${fmt(sl.kcal)}</b> pour ce repas</span></div>`; }
+    else if (sl.st === "done") { kick = "Repas terminé ✓"; budget = `<div class="st-budget"><b>${fmt(sl.eaten)}</b><span>kcal mangées</span></div>`; }
     else if (sl.st === "past") { kick = "Repas sauté"; budget = `<div class="st-budget"><span>Ses kcal sont passées aux repas suivants.</span></div>`; }
     else {
       kick = sl.st === "now" ? (dt > 0 ? `Bientôt · dans ${durTxt(dt)}` : dt > -20 ? "C'est l'heure de manger" : `En retard de ${durTxt(-dt)}`) : `Prochain repas · dans ${durTxt(dt)}`;
@@ -785,16 +807,17 @@ function stepHead(s, p, d) {
     }
     const seg = `<div class="pl-n"><span>Repas par jour</span><div class="nseg" role="group" aria-label="Nombre de repas par jour">${[1, 2, 3, 4, 5, 6]
       .map((i) => `<button type="button" data-meals="${i}" class="${i === p.n ? "on" : ""}" aria-pressed="${i === p.n}">${i}</button>`).join("")}</div></div>`;
-    return { nodes: ["addCard"], meal: true, html: `${back}<div class="st-kick${sl.st === "now" ? " hot" : ""}">${kick}</div>
+    const fin = sl.st === "open" ? `<button type="button" class="primary finbtn" data-act="close" data-slot="${sl.i}">J'ai fini ce repas ✓</button>` : "";
+    return { nodes: ["mealCard", "addCard"], meal: true, slot: sl, html: `${back}<div class="st-kick${sl.st === "now" ? " hot" : ""}">${kick}</div>
       <div class="st-meal"><div class="st-time">${hm(sl.t)}</div><div class="st-name">${esc(sl.name)}</div></div>
-      ${budget}${dayLine}`, after: seg };
+      ${budget}${dayLine}`, after: fin + seg };
   }
   // bilan
   const c2 = p.c;
   const miss = c2.goal - c2.eaten;
   const t = !c2.eaten ? "Rien de noté aujourd'hui" : miss > 300 ? "Tu as peu mangé aujourd'hui" : c2.eaten <= c2.goal ? "Journée dans l'objectif ✓" : c2.eaten <= c2.limit ? "Un peu au-dessus de l'objectif" : "Limite dépassée";
   const tomorrow = `<p class="st-sub">${c2.eaten && miss > 300 && carryOn() ? `Il te manque ${fmt(miss)} kcal : jusqu'à ${UNDER_MAX} seront rendues sur les jours suivants. ` : ""}Demain : premier repas vers <b>${hm(r5(p.u.wake + 45))}</b>, 45 min après ton réveil.</p>`;
-  return { nodes: bilanAdd ? ["budgetCard", "addCard"] : ["budgetCard"], html: `${back}<div class="st-kick">Bilan du jour</div><h2 class="st-title">${t}</h2>${nowMin() < 18 * 60 ? `<p class="st-sub">Tous tes repas sont passés. Ce soir, je te demanderai ton activité.</p>` : tomorrow}`,
+  return { nodes: bilanAdd ? ["budgetCard", "mealCard", "addCard"] : ["budgetCard", "mealCard"], html: `${back}<div class="st-kick">Bilan du jour</div><h2 class="st-title">${t}</h2>${nowMin() < 18 * 60 ? `<p class="st-sub">Tous tes repas sont passés. Ce soir, je te demanderai ton activité.</p>` : tomorrow}`,
     after: bilanAdd ? "" : `<button type="button" class="mtoggle" data-act="bilanAdd">+ Ajouter un oubli</button>` };
 }
 function renderFlow() {
@@ -803,6 +826,7 @@ function renderFlow() {
   document.body.classList.toggle("flow-meal", false);
   if (!isFlow) {
     flowKey = "";
+    if (mealFilter) { mealFilter = null; renderMeal(); }
     $("dayMore").hidden = false;
     arrange($("dayMore"), DAY_NODES);
     return;
@@ -823,6 +847,8 @@ function renderFlow() {
     if (anim) { const f = $("focus"); f.classList.remove("enter"); void f.offsetWidth; f.classList.add("enter"); }
   }
   const inFocus = h.nodes || [];
+  const nf = h.slot ? { lo: h.slot.lo, hi: h.slot.hi, i: h.slot.i } : null;
+  if (JSON.stringify(nf) !== JSON.stringify(mealFilter)) { mealFilter = nf; renderMeal(); }
   if (inFocus.includes("bodyCard")) $("bodyCard").open = true;
   arrange($("focusBody"), inFocus);
   arrange($("dayMore"), DAY_NODES.filter((x) => !inFocus.includes(x)));
@@ -839,12 +865,17 @@ $("stepper").addEventListener("click", (ev) => {
 $("focus").addEventListener("click", (ev) => {
   const b = ev.target.closest("button"); if (!b) return;
   const u = ui();
-  if (b.dataset.meals) { sched().n = +b.dataset.meals; save(); renderPlan(); renderFlow(); return; }
+  if (b.dataset.meals) { sched().n = +b.dataset.meals; delete day(cur, true).closed; save(); renderPlan(); renderFlow(); return; }
   if (b.dataset.skip) { u[b.dataset.skip] = cur; return stepNext(); }
   if (b.dataset.done) { u[b.dataset.done] = cur; return stepNext(); }
   const a = b.dataset.act;
   if (a === "now") { forceStep = null; renderFlow(); }
   else if (a === "bilanAdd") { bilanAdd = true; renderFlow(); }
+  else if (a === "close") {
+    const d = day(cur, true);
+    d.closed = (Array.isArray(d.closed) ? d.closed : []).concat(+b.dataset.slot);
+    toast("Repas terminé"); stepNext();
+  }
   else if (a === "night") {
     const bed = $("fBed").value, wake = $("fWake").value;
     if (toMin(bed) == null || toMin(wake) == null) return toast("Choisis les deux heures");
@@ -1009,7 +1040,7 @@ function updatePreview() {
 $("addFood").onclick = () => {
   const p = pending(); if (!p) return;
   if (p.isNew && !S.custom.some((f) => norm(f.n) === norm(p.n))) S.custom.push({ n: p.n, k: p.k100, p: 0 });
-  day(cur, true).foods.push({ n: p.n, g: p.g, k100: p.k100, at: Date.now() });
+  day(cur, true).foods.push({ n: p.n, g: p.g, k100: p.k100, at: flowAt() || Date.now() });
   save();
   $("foodSearch").value = ""; $("grams").value = ""; $("customKcal").value = "";
   $("customKcalWrap").style.display = "none"; $("portionChips").innerHTML = "";

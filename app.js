@@ -2081,4 +2081,12 @@ document.addEventListener("visibilitychange", () => {
 renderDay();
 if (!S.profile) go("profil");
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
+// mise à jour automatique : nouvelle version publiée => l'app se recharge toute seule
+if ("serviceWorker" in navigator) {
+  const hadSw = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadSw && !reloaded) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((reg) => {
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); });
+  }).catch(() => {});
+}

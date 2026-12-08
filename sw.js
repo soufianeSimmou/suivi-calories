@@ -1,5 +1,5 @@
 // Cache hors-ligne. Change VERSION à chaque mise à jour du code pour forcer le rafraîchissement.
-const VERSION = "v8";
+const VERSION = "v9";
 const FILES = ["./", "./index.html", "./app.js", "./foods.js", "./ai.js", "./manifest.webmanifest",
   "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 
@@ -16,7 +16,8 @@ self.addEventListener("fetch", (e) => {
   // les appels à l'IA (api.groq.com) et toute autre origine passent directement, sans cache
   if (new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // no-cache : demande toujours au serveur si le fichier a changé (sinon Safari garde l'ancien ~10 min)
+    fetch(e.request.url, { cache: "no-cache" })
       .then((r) => { const copy = r.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)); return r; })
       .catch(() => caches.match(e.request, { ignoreSearch: true }))
   );

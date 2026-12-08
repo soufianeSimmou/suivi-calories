@@ -452,6 +452,61 @@ details.ings[open] summary .chev{transform:rotate(90deg)}
   .hero.scan::after,.prog i,.flash,.view.on,#manual.on{animation:none}
   .sheet,.sheet-bg,#ringArc{transition:none}
 }
+/* ---- jour en étapes ---- */
+#morningCard{display:none!important}
+.stepper{margin:2px 0 26px}
+.segs{display:flex;gap:5px}
+.sg{flex:1 1 0;min-width:0;padding:6px 0 0;background:none;display:flex;flex-direction:column;gap:7px;align-items:stretch;border-radius:0}
+.sg:active{transform:none;opacity:.6}
+.sg i{display:block;height:5px;border-radius:3px;background:var(--card3);transition:background .3s}
+.sg.done i{background:var(--accent)}
+.sg.skip i{background:repeating-linear-gradient(90deg,var(--card3) 0 4px,transparent 4px 7px)}
+.sg.cur i{background:var(--text);box-shadow:0 0 0 3px color-mix(in srgb,var(--text) 12%,transparent)}
+.sg span{font-size:10.5px;font-weight:600;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.sg.done span{color:var(--muted)}
+.sg.cur span{color:var(--text);font-weight:700}
+.focus{padding:0 2px}
+.focus.enter{animation:stepIn .45s cubic-bezier(.2,.8,.2,1)}
+@keyframes stepIn{from{opacity:0;transform:translateX(28px)}to{opacity:1;transform:none}}
+.st-kick{font-size:13px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.05em}
+.st-kick.hot{color:var(--warn)}
+.st-title{font-size:32px;line-height:1.12;font-weight:750;letter-spacing:-.028em;margin:6px 0 10px}
+.st-sub{font-size:16px;color:var(--muted);margin:0 0 24px;line-height:1.45}
+.st-sub b{color:var(--text)}
+.st-meal{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 14px;margin:8px 0 2px}
+.st-time{font-family:var(--round);font-size:68px;font-weight:700;letter-spacing:-.045em;line-height:1;font-variant-numeric:tabular-nums}
+.st-name{font-size:26px;font-weight:700;letter-spacing:-.02em}
+.st-budget{display:flex;align-items:baseline;gap:8px;margin:12px 0 18px}
+.st-budget b{font-family:var(--round);font-size:36px;letter-spacing:-.03em;color:var(--accent);font-variant-numeric:tabular-nums}
+.st-budget span{color:var(--muted);font-size:16px}
+.st-day{margin-bottom:28px}
+.st-day .bar{height:8px;margin:0 0 9px}
+.st-day span{font-size:13.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.st-day b{color:var(--text);font-weight:650}
+.tpair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:26px}
+.tbox{min-width:0;margin:0;background:var(--card);border-radius:22px;padding:16px 18px;display:flex;flex-direction:column;gap:4px;box-shadow:var(--shadow);cursor:pointer}
+.tbox span{font-size:13px;color:var(--muted);font-weight:600}
+.tbox input{width:100%;min-width:0;background:transparent;padding:0;font-family:var(--round);font-size:32px;font-weight:700;letter-spacing:-.03em;border:0;min-height:46px;text-align:left}
+.bignum{display:flex;align-items:baseline;gap:10px;background:var(--card);border-radius:24px;padding:18px 24px;margin-bottom:26px;box-shadow:var(--shadow)}
+.bignum input{flex:1;min-width:0;background:transparent;border:0;padding:0;font-family:var(--round);font-size:56px;font-weight:700;letter-spacing:-.035em}
+.bignum span{font-size:24px;color:var(--muted);font-weight:600}
+.st-acts{display:flex;flex-direction:column;gap:4px;margin-top:8px}
+.st-acts .ghost{font-size:16px;padding:12px}
+.back{display:block;padding:0 0 14px;font-size:15px;font-weight:600}
+#focusAfter .pl-n{margin-top:22px}
+#focusAfter .mtoggle{margin-top:18px}
+.morebtn{width:100%;margin-top:30px;background:transparent;color:var(--blue);font-weight:600;font-size:16px;display:flex;align-items:center;justify-content:center;gap:6px}
+.morebtn svg{width:16px;height:16px;transition:transform .2s}
+.morebtn[aria-expanded="true"] svg{transform:rotate(180deg)}
+/* plus de cartes sur l'écran Jour : des sections à plat */
+#v-jour .card{background:transparent;box-shadow:none;border-radius:0;padding:24px 2px;margin:0;border-top:1px solid var(--line)}
+#v-jour #focusBody .card{border-top:0;padding:4px 0 6px}
+#focusBody #addCard > h2,#focusBody #actCard > h2,#focusBody details.fold > summary{display:none}
+#v-jour .hero-card{padding-top:26px}
+#dayMore{margin-top:12px;animation:viewIn .3s ease}
+#dayMore[hidden]{display:none}
+body.flow-meal .fab{display:none!important}
+@media (prefers-color-scheme: light){ #v-jour{--card2:#e8e8ed} }
 </style>
 </head>
 <body>
@@ -476,6 +531,11 @@ details.ings[open] summary .chev{transform:rotate(90deg)}
   <div class="card nudge" id="morningCard" style="display:none"></div>
   <div class="card nudge" id="calibCard" style="display:none"></div>
 
+  <div id="stepper" class="stepper" hidden></div>
+  <div id="focus" class="focus" hidden><div id="focusHead"></div><div id="focusBody"></div><div id="focusAfter"></div></div>
+  <button type="button" id="moreBtn" class="morebtn" hidden aria-expanded="false" aria-controls="dayMore">Tout voir pour aujourd'hui <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+
+  <div id="dayMore">
   <div class="card hero-card" id="budgetCard">
     <div class="ring">
       <svg viewBox="0 0 120 120" aria-hidden="true">
@@ -548,7 +608,7 @@ details.ings[open] summary .chev{transform:rotate(90deg)}
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" id="actCard">
     <h2>Activité et poids</h2>
     <div class="irow"><span class="ico" style="--c:var(--teal)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3c2 0 3 2 3 5s-1 5-3 5-3-2-3-5 1-5 3-5zM6 16h4v2a2 2 0 0 1-4 0zM16 7c2 0 3 2 3 5s-1 5-3 5-3-2-3-5 1-5 3-5z"/></svg></span>
       <label for="steps">Pas</label><input id="steps" inputmode="numeric" placeholder="0"></div>
@@ -573,6 +633,7 @@ details.ings[open] summary .chev{transform:rotate(90deg)}
     <div class="irow"><label for="bMuscle">Masse musculaire</label><input id="bMuscle" inputmode="decimal" placeholder="–"><span class="u">kg</span></div>
     <p class="help">Tour de taille : mètre ruban au nombril, le matin, ventre relâché. Masse grasse et muscle : balance Basic-Fit, toujours dans les mêmes conditions (même heure, avant le sport). Regarde l'évolution, pas le chiffre exact.</p>
   </details>
+  </div>
 </section>
 
 <!-- ============ MOIS ============ -->

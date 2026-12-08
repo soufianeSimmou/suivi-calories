@@ -447,6 +447,7 @@ function renderBudget() {
     ? `Calories brûlées en plus : ${parts.join(" · ")}` + (S.profile.eatBack ? " (ajoutées à ta limite)" : " (non ajoutées à ta limite)")
     : "";
   renderPlan(); // heures des repas : les kcal de chaque repas suivent ce qui est mangé
+  renderFlow(); // écran en étapes : ce qui compte maintenant
 }
 
 const openPlats = new Set(); // `at` des plats dépliés dans « Repas du jour »
@@ -718,7 +719,150 @@ $("planCard").addEventListener("click", (ev) => {
   }
 });
 // l'heure avance : « dans 1 h 20 », repas en cours, repas sauté… mis à jour chaque minute
-setInterval(() => { if (document.visibilityState === "visible" && $("v-jour").classList.contains("on")) renderPlan(); }, 60000);
+setInterval(() => { if (document.visibilityState === "visible" && $("v-jour").classList.contains("on")) { renderPlan(); renderFlow(); } }, 60000);
+
+
+/* ================= JOUR EN ÉTAPES : une seule chose à l'écran, celle qui compte maintenant =================
+   Aujourd'hui : Nuit -> Pesée -> (Mesures, le dimanche) -> chaque repas -> Activité (le soir) -> Bilan.
+   La barre d'étapes en haut montre où on en est ; toucher une étape la rouvre. Le reste de la journée
+   (anneau, programme, repas notés, activité) est rangé dans « Tout voir ». Un jour passé : tout est affiché. */
+const DAY_NODES = ["budgetCard", "planCard", "mealCard", "addCard", "actCard", "bodyCard"];
+const SHORT = { "Petit-déjeuner": "P'tit déj", "Déjeuner": "Déj", "Goûter": "Goûter", "Dîner": "Dîner", "Collation": "Collation", "Repas": "Repas" };
+let forceStep = null, flowKey = "", moreOpen = false, bilanAdd = false;
+function arrange(parent, ids) {
+  const nodes = ids.map($);
+  const now = [...parent.children];
+  if (now.length === nodes.length && now.every((n, i) => n === nodes[i])) return;
+  nodes.forEach((n) => parent.appendChild(n));
+}
+function daySteps() {
+  const d = day(cur), u = ui(), p = mealPlan(cur), now = nowMin();
+  const st = [];
+  st.push({ id: "nuit", label: "Nuit", done: !!d.sleep, skip: u.nightSkip === cur || (!d.sleep && now >= 12 * 60) });
+  st.push({ id: "pesee", label: "Pesée", done: !!d.weight, skip: u.weighSkip === cur || (!d.weight && now >= 12 * 60) });
+  if (parseIso(cur).getDay() === 0) st.push({ id: "corps", label: "Mesures", done: u.bodyDone === cur, skip: u.bodySkip === cur });
+  const full = p.remaining <= 0;
+  p.slots.forEach((s, i) => st.push({ id: "repas" + i, label: SHORT[s.name] || s.name, slot: s, done: s.st === "done", skip: s.st === "past" || (full && s.st !== "done") }));
+  st.push({ id: "activite", label: "Activité", done: u.actDone === cur, skip: u.actSkip === cur || now < 18 * 60, later: now < 18 * 60 });
+  st.push({ id: "bilan", label: "Bilan", done: false, skip: false });
+  let curI = st.findIndex((x) => !x.done && !x.skip);
+  const f = forceStep ? st.findIndex((x) => x.id === forceStep) : -1;
+  if (f >= 0) curI = f; else forceStep = null;
+  return { st, curI, p, d };
+}
+const timeIn = (id, v, lab) => `<label class="tbox"><span>${lab}</span><input type="time" id="${id}" value="${v}"></label>`;
+function stepHead(s, p, d) {
+  const back = forceStep ? `<button type="button" class="ghost back" data-act="now">‹ Revenir à maintenant</button>` : "";
+  const c = p.c, left = Math.max(0, c.goal - c.eaten), pct = Math.min(100, (c.eaten / Math.max(1, c.goal)) * 100);
+  const dayLine = `<div class="st-day"><div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div><span><b>${fmt(c.eaten)}</b> / ${fmt(c.goal)} kcal aujourd'hui · reste <b>${fmt(left)}</b></span></div>`;
+  if (s.id === "nuit") {
+    const bed = d.sleep ? d.sleep.bed : hm(p.u.bed), now = nowMin();
+    const wake = d.sleep ? d.sleep.wake : now < 13 * 60 && now > 3 * 60 ? hm(r5(now - 15)) : hm(p.u.wake);
+    return { inputs: true, html: `${back}<div class="st-kick">Bonjour 👋</div><h2 class="st-title">Comment as-tu dormi ?</h2>
+      <p class="st-sub">Tes repas de la journée se calent sur l'heure de ton réveil.</p>
+      <div class="tpair">${timeIn("fBed", bed, "Endormi à")}${timeIn("fWake", wake, "Réveillé à")}</div>
+      <div class="st-acts"><button type="button" class="primary" data-act="night">Valider</button><button type="button" class="ghost" data-skip="nightSkip">Passer</button></div>` };
+  }
+  if (s.id === "pesee") {
+    const last = weightAt(addDays(cur, -1));
+    return { inputs: true, html: `${back}<div class="st-kick">Avant de manger</div><h2 class="st-title">Pesée du matin</h2>
+      <p class="st-sub">Après les toilettes, avant de boire ou de manger, sans habits, même balance au même endroit.</p>
+      <div class="bignum"><input id="fW" inputmode="decimal" autocomplete="off" placeholder="${last ? String(last).replace(".", ",") : "–"}" value="${d.weight ? String(d.weight).replace(".", ",") : ""}" aria-label="Poids en kg"><span>kg</span></div>
+      <div class="st-acts"><button type="button" class="primary" data-act="weight">Noter</button><button type="button" class="ghost" data-skip="weighSkip">Pas aujourd'hui</button></div>` };
+  }
+  if (s.id === "corps") return { inputs: true, nodes: ["bodyCard"], after: `<div class="st-acts"><button type="button" class="primary" data-done="bodyDone">Terminé</button><button type="button" class="ghost" data-skip="bodySkip">Pas cette semaine</button></div>`,
+    html: `${back}<div class="st-kick">C'est dimanche</div><h2 class="st-title">Mesures du corps</h2><p class="st-sub">Une fois par semaine, pour voir ce que la balance ne montre pas.</p>` };
+  if (s.id === "activite") return { inputs: true, nodes: ["actCard"], after: `<div class="st-acts"><button type="button" class="primary" data-done="actDone">C'est noté</button><button type="button" class="ghost" data-skip="actSkip">Passer</button></div>`,
+    html: `${back}<div class="st-kick">Fin de journée</div><h2 class="st-title">Ton activité</h2><p class="st-sub">Tes pas (app Santé) et ton sport : je les compte dans ton bilan.</p>` };
+  if (s.slot) {
+    const sl = s.slot, now = nowMin(), dt = sl.t - now;
+    let kick, budget;
+    if (sl.st === "done") { kick = "Repas noté ✓"; budget = `<div class="st-budget"><b>${fmt(sl.eaten)}</b><span>kcal mangées</span></div>`; }
+    else if (sl.st === "past") { kick = "Repas sauté"; budget = `<div class="st-budget"><span>Ses kcal sont passées aux repas suivants.</span></div>`; }
+    else {
+      kick = sl.st === "now" ? (dt > 0 ? `Bientôt · dans ${durTxt(dt)}` : dt > -20 ? "C'est l'heure de manger" : `En retard de ${durTxt(-dt)}`) : `Prochain repas · dans ${durTxt(dt)}`;
+      budget = `<div class="st-budget"><b>≈ ${fmt(sl.kcal)}</b><span>kcal pour ce repas</span></div>`;
+    }
+    const seg = `<div class="pl-n"><span>Repas par jour</span><div class="nseg" role="group" aria-label="Nombre de repas par jour">${[1, 2, 3, 4, 5, 6]
+      .map((i) => `<button type="button" data-meals="${i}" class="${i === p.n ? "on" : ""}" aria-pressed="${i === p.n}">${i}</button>`).join("")}</div></div>`;
+    return { nodes: ["addCard"], meal: true, html: `${back}<div class="st-kick${sl.st === "now" ? " hot" : ""}">${kick}</div>
+      <div class="st-meal"><div class="st-time">${hm(sl.t)}</div><div class="st-name">${esc(sl.name)}</div></div>
+      ${budget}${dayLine}`, after: seg };
+  }
+  // bilan
+  const c2 = p.c;
+  const miss = c2.goal - c2.eaten;
+  const t = !c2.eaten ? "Rien de noté aujourd'hui" : miss > 300 ? "Tu as peu mangé aujourd'hui" : c2.eaten <= c2.goal ? "Journée dans l'objectif ✓" : c2.eaten <= c2.limit ? "Un peu au-dessus de l'objectif" : "Limite dépassée";
+  const tomorrow = `<p class="st-sub">${c2.eaten && miss > 300 && carryOn() ? `Il te manque ${fmt(miss)} kcal : jusqu'à ${UNDER_MAX} seront rendues sur les jours suivants. ` : ""}Demain : premier repas vers <b>${hm(r5(p.u.wake + 45))}</b>, 45 min après ton réveil.</p>`;
+  return { nodes: bilanAdd ? ["budgetCard", "addCard"] : ["budgetCard"], html: `${back}<div class="st-kick">Bilan du jour</div><h2 class="st-title">${t}</h2>${nowMin() < 18 * 60 ? `<p class="st-sub">Tous tes repas sont passés. Ce soir, je te demanderai ton activité.</p>` : tomorrow}`,
+    after: bilanAdd ? "" : `<button type="button" class="mtoggle" data-act="bilanAdd">+ Ajouter un oubli</button>` };
+}
+function renderFlow() {
+  const isFlow = !!S.profile && cur === today();
+  $("stepper").hidden = $("focus").hidden = $("moreBtn").hidden = !isFlow;
+  document.body.classList.toggle("flow-meal", false);
+  if (!isFlow) {
+    flowKey = "";
+    $("dayMore").hidden = false;
+    arrange($("dayMore"), DAY_NODES);
+    return;
+  }
+  const { st, curI, p, d } = daySteps();
+  const s = st[curI];
+  // barre d'étapes
+  $("stepper").innerHTML = `<div class="segs">${st.map((x, i) => `<button type="button" class="sg${x.done ? " done" : x.later ? "" : x.skip ? " skip" : ""}${i === curI ? " cur" : ""}" data-step="${x.id}" aria-label="${esc(x.label)}"><i></i><span>${esc(x.label)}</span></button>`).join("")}</div>`;
+  const h = stepHead(s, p, d);
+  const key = s.id + "|" + (h.inputs ? "" : h.html + (h.after || ""));
+  const head = $("focusHead");
+  // ne pas effacer un champ en train d'être rempli
+  if (key !== flowKey) {
+    const anim = flowKey.split("|")[0] !== s.id;
+    flowKey = key;
+    head.innerHTML = h.html;
+    $("focusAfter").innerHTML = h.after || "";
+    if (anim) { const f = $("focus"); f.classList.remove("enter"); void f.offsetWidth; f.classList.add("enter"); }
+  }
+  const inFocus = h.nodes || [];
+  if (inFocus.includes("bodyCard")) $("bodyCard").open = true;
+  arrange($("focusBody"), inFocus);
+  arrange($("dayMore"), DAY_NODES.filter((x) => !inFocus.includes(x)));
+  $("dayMore").hidden = !moreOpen;
+  $("moreBtn").setAttribute("aria-expanded", moreOpen);
+  $("moreBtn").firstChild.textContent = moreOpen ? "Masquer le détail " : "Tout voir pour aujourd'hui ";
+  document.body.classList.toggle("flow-meal", s.id !== "bilan"); // le bouton photo flottant : seulement au bilan
+}
+function stepNext() { forceStep = null; save(); renderDay(); window.scrollTo({ top: 0, behavior: "smooth" }); }
+$("stepper").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-step]"); if (!b) return;
+  forceStep = b.dataset.step; bilanAdd = false; renderFlow();
+});
+$("focus").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  const u = ui();
+  if (b.dataset.meals) { sched().n = +b.dataset.meals; save(); renderPlan(); renderFlow(); return; }
+  if (b.dataset.skip) { u[b.dataset.skip] = cur; return stepNext(); }
+  if (b.dataset.done) { u[b.dataset.done] = cur; return stepNext(); }
+  const a = b.dataset.act;
+  if (a === "now") { forceStep = null; renderFlow(); }
+  else if (a === "bilanAdd") { bilanAdd = true; renderFlow(); }
+  else if (a === "night") {
+    const bed = $("fBed").value, wake = $("fWake").value;
+    if (toMin(bed) == null || toMin(wake) == null) return toast("Choisis les deux heures");
+    const dur = sleepDur({ bed, wake });
+    if (dur > 16 * 60) return toast("Plus de 16 h de sommeil ? Vérifie les heures");
+    day(cur, true).sleep = { bed: hm(toMin(bed)), wake: hm(toMin(wake)) };
+    toast(`Nuit notée : ${durTxt(dur)} de sommeil`); stepNext();
+  } else if (a === "weight") {
+    const w = num($("fW").value);
+    if (!w || w < 30 || w > 350) return toast("Poids invalide");
+    setWeight(cur, w); toast(`Pesée notée : ${String(w).replace(".", ",")} kg`); stepNext();
+  }
+});
+$("focus").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter" || ev.target.id !== "fW") return;
+  ev.preventDefault(); $("focus").querySelector('[data-act="weight"]').click();
+});
+$("moreBtn").addEventListener("click", () => { moreOpen = !moreOpen; renderFlow(); });
 
 /* ---- en haut de « Jour » : pesée du matin + rappel des mesures du dimanche ---- */
 function renderMorning() {

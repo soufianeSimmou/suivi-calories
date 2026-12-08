@@ -242,6 +242,45 @@ details.ings[open] summary .chev{transform:rotate(90deg)}
 .re{display:flex;gap:8px}
 .re input{flex:1;min-width:0}
 .re button{flex:0 0 auto;font-weight:600;color:var(--blue)}
+/* ---- quand manger : nuit -> heures des repas ---- */
+.pl-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.pl-top h2{margin:0}
+.pl-night{display:flex;align-items:center;gap:10px;margin-top:12px;padding:10px 12px;border-radius:12px;background:var(--card2);font-size:14px}
+.pl-night .ic{font-size:20px}
+.pl-night .tx{flex:1;min-width:0}
+.pl-night .tx b{font-variant-numeric:tabular-nums}
+.pl-night button{flex:0 0 auto;background:transparent;color:var(--blue);padding:6px 2px;font-size:14px}
+.pl-form{margin-top:12px;padding:12px;border-radius:12px;background:var(--card2)}
+.pl-form .row{gap:8px}
+.pl-form label{margin-bottom:4px}
+.pl-form input{background:var(--card);text-align:center;font-variant-numeric:tabular-nums;min-height:46px}
+.pl-form .primary{margin-top:10px}
+.pl-n{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px}
+.seg{display:flex;background:var(--card2);border-radius:10px;padding:2px;gap:2px}
+.seg button{min-width:36px;padding:7px 0;border-radius:8px;background:transparent;font-size:15px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
+.seg button.on{background:var(--card);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.pl-next{margin-top:14px;padding:14px;border-radius:14px;background:color-mix(in srgb,var(--accent) 13%,var(--card2));display:flex;align-items:center;gap:14px}
+.pl-next.idle{background:var(--card2)}
+.pl-next .t{font-size:32px;font-weight:700;letter-spacing:-.03em;line-height:1;font-variant-numeric:tabular-nums}
+.pl-next .info{flex:1;min-width:0}
+.pl-next .info b{display:block;font-size:16px}
+.pl-next .info span{font-size:13px;color:var(--muted)}
+.pl-next .k{text-align:right;font-variant-numeric:tabular-nums}
+.pl-next .k b{display:block;font-size:20px;letter-spacing:-.02em}
+.pl-next .k span{font-size:12px;color:var(--muted)}
+.slots{margin-top:10px}
+.sl{display:grid;grid-template-columns:12px 48px 1fr auto;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.sl:last-child{border-bottom:0}
+.sl .dot{width:12px;height:12px;border-radius:50%;border:2px solid var(--line)}
+.sl.done .dot{background:var(--accent);border-color:var(--accent)}
+.sl.now .dot{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 35%,transparent);animation:pulse 1.4s ease-in-out infinite}
+.sl.past{color:var(--muted)}
+.sl.past .nm{text-decoration:line-through}
+.sl .tm{font-weight:600}
+.sl .kc{font-size:14px}
+.sl.done .kc{color:var(--accent)}
+.pl-foot{margin-top:10px;font-size:13px;color:var(--muted)}
+.pl-tip{margin-top:8px;font-size:13px;padding:9px 11px;border-radius:10px;background:color-mix(in srgb,var(--warn) 14%,transparent)}
 .btncol{display:flex;flex-direction:column;gap:8px;margin-top:14px}
 /* cartes de rappel (pesée du matin, dimanche, recalage) */
 .nudge{border:1px solid color-mix(in srgb,var(--blue) 35%,transparent)}
@@ -358,13 +397,15 @@ a{color:var(--blue)}
         <div class="kv"><span class="muted">Mangé</span><b id="kEaten">0</b></div>
         <div class="kv"><span class="muted">Objectif</span><b id="kGoal">–</b></div>
         <div class="kv"><span class="muted">Limite max</span><b id="kLimit">–</b></div>
-        <div class="kv" id="kCarryRow" style="display:none"><span class="muted">Rattrapage</span><b id="kCarry" style="color:var(--warn)">–</b></div>
+        <div class="kv" id="kCarryRow" style="display:none"><span class="muted">Report</span><b id="kCarry" style="color:var(--warn)">–</b></div>
         <div class="kv"><span class="muted">Brûlé activité</span><b id="kAct">0</b></div>
       </div>
     </div>
     <div class="status" id="status"></div>
     <div class="small muted" id="carryDetail" style="display:none;margin-top:8px"></div>
   </div>
+
+  <div class="card" id="planCard" style="display:none"></div>
 
   <div class="card" id="mealCard">
     <h2>Repas du jour</h2>
@@ -461,7 +502,7 @@ a{color:var(--blue)}
     <div class="kv"><span class="muted">Perte visée</span><b id="mGoal">–</b></div>
     <div class="kv"><span class="muted">Perte estimée (calories)</span><b id="mEst">–</b></div>
     <div class="bar"><i id="mBar" style="width:0"></i></div>
-    <div class="kv" id="mCarryRow" style="display:none;margin-top:8px"><span class="muted">Dépassements à rattraper</span><b id="mCarry">–</b></div>
+    <div class="kv" id="mCarryRow" style="display:none;margin-top:8px"><span class="muted">Écarts reportés</span><b id="mCarry">–</b></div>
     <div class="kv" style="margin-top:8px"><span class="muted">Poids pesé</span><b id="mWeight">–</b></div>
   </div>
   <div class="grid" style="margin-bottom:12px">
@@ -566,7 +607,7 @@ a{color:var(--blue)}
     <div class="field"><label>Objectif de perte ce mois-ci (kg)</label><input id="pLoss" inputmode="decimal" placeholder="ex : 3"></div>
     <div class="field"><label>Mon objectif de calories par jour (facultatif)</label><input id="pGoal" inputmode="numeric" placeholder="calculé automatiquement si vide"></div>
     <div class="toggle"><span>Ajouter les calories brûlées (pas + sport) à ma limite du jour</span><input type="checkbox" id="pEatBack"></div>
-    <div class="toggle"><span>Rattraper mes dépassements : si je dépasse ma limite un jour, la différence est répartie sur les jours suivants du mois</span><input type="checkbox" id="pCarry"></div>
+    <div class="toggle"><span>Reporter mes écarts : si je dépasse ma limite un jour, la différence est retirée des jours suivants du mois ; si je mange moins que mon objectif, elle leur est rendue</span><input type="checkbox" id="pCarry"></div>
     <button class="primary" id="saveProfile" style="margin-top:10px">Enregistrer</button>
   </div>
   <div class="card" id="calcCard">

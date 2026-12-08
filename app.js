@@ -25,9 +25,15 @@ function sanitize(d) {
   const rc = out.rc && typeof out.rc === "object" ? out.rc : {};
   const okList = (l) => (Array.isArray(l) ? l.filter(okRecipe) : []);
   out.rc = { saved: okList(rc.saved), last: rc.last && typeof rc.last === "object" && okList(rc.last.plats).length ? { ...rc.last, plats: okList(rc.last.plats) } : null };
+  // horaires des repas : nombre de repas par jour choisi
+  const sc = out.sched && typeof out.sched === "object" ? out.sched : {};
+  out.sched = { n: Number.isInteger(sc.n) && sc.n >= 1 && sc.n <= 6 ? sc.n : 3 };
+  const okHm = (x) => typeof x === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(x);
   for (const k of Object.keys(out.days)) {
     const v = out.days[k];
     if (!v || typeof v !== "object") { delete out.days[k]; continue; }
+    // nuit précédente : heure d'endormissement + heure de réveil
+    if (v.sleep && !(typeof v.sleep === "object" && okHm(v.sleep.bed) && okHm(v.sleep.wake))) delete v.sleep;
     v.foods = (Array.isArray(v.foods) ? v.foods : []).filter((e) => e && typeof e === "object");
     for (const e of v.foods) {
       if (!isPlat(e)) continue;
@@ -171,15 +177,30 @@ function weightAt(k) {
   return w || S.profile.weight;
 }
 
-/* ---- report des dépassements : un jour au-dessus de la limite est rattrapé sur les jours suivants du mois ----
-   Ex. limite 1 700, mangé 2 500 le 2 d'un mois de 30 jours : 800 kcal ÷ 28 jours = −29 kcal/jour du 3 au 30.
-   Jamais sous le plancher santé (1 500 kcal homme / 1 200 femme). Un jour sans rien de noté ne compte pas. */
+/* ---- report des écarts sur les jours suivants du mois, dans les DEUX sens ----
+   Trop mangé : ce qui dépasse la limite est retiré des jours suivants.
+     Ex. limite 1 700, mangé 2 500 le 2 d'un mois de 30 jours : 800 kcal ÷ 28 jours = −29 kcal/jour du 3 au 30.
+   Pas assez mangé : ce qui manque pour atteindre l'objectif est rendu aux jours suivants (journée terminée seulement,
+     au plus UNDER_MAX kcal par jour : au-delà, c'est sûrement un repas oublié de noter).
+   Jamais sous le plancher santé (1 500 kcal homme / 1 200 femme), jamais plus de RAISE_MAX kcal ajoutées sur un jour.
+   Un jour sans rien de noté ne compte pas. */
+const UNDER_MAX = 700, RAISE_MAX = 500;
 const carryOn = () => !!S.profile && S.profile.carry !== false;
 const floorKcal = () => (S.profile.sex === "h" ? 1500 : 1200);
-const cutLimit = (limit0, adj) => Math.max(Math.min(limit0, floorKcal()), limit0 - adj);
+// adj > 0 : limite baissée (rattrapage) ; adj < 0 : limite remontée (calories rendues)
+const cutLimit = (limit0, adj) => (adj >= 0 ? Math.max(Math.min(limit0, floorKcal()), limit0 - adj) : limit0 + Math.min(-adj, RAISE_MAX));
 const dim = (ym) => { const [y, m] = ym.split("-").map(Number); return new Date(y, m, 0).getDate(); };
+// limite + objectif d'un jour une fois le report appliqué
+function withCarry(r, want) {
+  const limit = cutLimit(r.limit, want);
+  const cut = r.limit - limit; // report appliqué : > 0 baissé, < 0 remonté
+  const base = S.profile.goal || r.baseLimit;
+  const goal = Math.min(cut > 0 ? (S.profile.goal || r.baseLimit - cut) : base - cut, limit);
+  return { limit, goal, cut };
+}
 function monthCarry(ym) {
-  if (carryCache[ym]) return carryCache[ym];
+  const t = today(), ck = ym + "|" + t; // un jour qui se termine change le report : clé liée à la date du jour
+  if (carryCache[ck]) return carryCache[ck];
   const n = dim(ym), adj = {}, events = [];
   let perDay = 0;
   for (let i = 1; i <= n; i++) {
@@ -187,22 +208,23 @@ function monthCarry(ym) {
     adj[k] = perDay;
     const d = S.days[k];
     if (!d || !d.foods.length) continue;
-    const r = rawCalc(k);
-    const ex = r.eaten - cutLimit(r.limit, perDay);
-    if (ex <= 0) continue;
+    const r = rawCalc(k), w = withCarry(r, perDay);
+    let ex = r.eaten - w.limit; // > 0 : trop mangé
+    if (ex <= 0) {
+      if (k >= t) continue; // journée en cours : on peut encore manger
+      ex = -Math.min(UNDER_MAX, Math.max(0, w.goal - r.eaten)); // < 0 : pas assez mangé
+      if (ex > -1) continue;
+    }
     events.push({ k, ex, days: n - i });
     if (i < n) perDay += ex / (n - i); // le dernier jour du mois ne peut plus être réparti
   }
-  return (carryCache[ym] = { adj, events });
+  return (carryCache[ck] = { adj, events });
 }
 function calc(k) {
   const r = rawCalc(k);
   if (!r) return null;
-  const want = carryOn() ? monthCarry(k.slice(0, 7)).adj[k] || 0 : 0; // rattrapage demandé ce jour-là
-  const limit = cutLimit(r.limit, want);
-  const cut = r.limit - limit; // rattrapage appliqué (limité par le plancher)
-  const goal = Math.min(S.profile.goal || r.baseLimit - cut, limit);
-  return { ...r, limit, goal, cut, want };
+  const want = carryOn() ? monthCarry(k.slice(0, 7)).adj[k] || 0 : 0; // report demandé ce jour-là
+  return { ...r, ...withCarry(r, want), want };
 }
 function rawCalc(k) {
   const p = S.profile;
@@ -371,12 +393,17 @@ function renderBudget() {
   const ratio = Math.min(1, c.eaten / Math.max(1, target));
   const circ = 2 * Math.PI * 52;
   let cls = "ok", color = "var(--accent)", msg;
+  const restM = dim(cur.slice(0, 7)) - +cur.slice(8);
   if (c.eaten === 0) msg = `Rien de noté pour l'instant. Tu peux manger jusqu'à ${fmt(target)} kcal.`;
+  else if (c.eaten <= target && cur < today() && carryOn() && remaining >= 1 && restM > 0) {
+    const giv = Math.min(UNDER_MAX, remaining);
+    msg = `Pas assez mangé : ${fmt(remaining)} kcal sous l'objectif. ${fmt(giv)} kcal sont rendues sur les ${restM} jour${restM > 1 ? "s" : ""} suivant${restM > 1 ? "s" : ""} du mois (+${fmt(giv / restM)} kcal/jour).`;
+  }
   else if (c.eaten <= target) msg = `✓ Dans l'objectif. Il te reste ${fmt(remaining)} kcal.`;
   else if (c.eaten <= c.limit) { cls = "warn"; color = "var(--warn)"; msg = `⚠ Objectif dépassé de ${fmt(c.eaten - target)} kcal, mais encore sous la limite (${fmt(c.limit - c.eaten)} kcal de marge).`; }
   else {
     cls = "bad"; color = "var(--bad)"; msg = `✕ Limite dépassée de ${fmt(c.eaten - c.limit)} kcal.`;
-    const rest = dim(cur.slice(0, 7)) - +cur.slice(8);
+    const rest = restM;
     if (carryOn() && rest > 0) msg += ` Ce sera rattrapé : −${fmt((c.eaten - c.limit) / rest)} kcal par jour sur les ${rest} jour${rest > 1 ? "s" : ""} restant${rest > 1 ? "s" : ""} du mois.`;
   }
 
@@ -391,16 +418,22 @@ function renderBudget() {
   $("kAct").textContent = fmt(c.act) + " kcal";
   const st = $("status"); st.className = "status " + cls; st.textContent = msg;
 
-  // rattrapage des dépassements des jours précédents du mois
-  $("kCarryRow").style.display = c.want >= 1 ? "" : "none";
-  $("kCarry").textContent = "−" + fmt(c.cut) + " kcal";
+  // report des écarts des jours précédents du mois (trop mangé : −, pas assez : +)
+  const showCarry = Math.abs(c.want) >= 1;
+  $("kCarryRow").style.display = showCarry ? "" : "none";
+  $("kCarry").textContent = (c.cut > 0 ? "−" : "+") + fmt(Math.abs(c.cut)) + " kcal";
+  $("kCarry").style.color = c.cut > 0 ? "var(--warn)" : "var(--accent)";
   let cd = "";
-  if (c.want >= 1) {
+  if (showCarry) {
     const ev = monthCarry(cur.slice(0, 7)).events.filter((e) => e.k < cur);
-    const tot = ev.reduce((s, e) => s + e.ex, 0);
-    const days = ev.map((e) => parseIso(e.k).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })).join(", ");
-    cd = `Rattrapage : ${fmt(tot)} kcal dépassés ce mois-ci (${days}), répartis sur les jours suivants.`;
-    if (c.want - c.cut >= 1) cd += ` Ta limite ne descend pas sous ${fmt(floorKcal())} kcal : ${fmt(c.want - c.cut)} kcal/jour ne peuvent pas être rattrapés.`;
+    const dl = (l) => (l.length > 3 ? `${l.length} jours` : l.map((e) => parseIso(e.k).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })).join(", "));
+    const ov = ev.filter((e) => e.ex > 0), un = ev.filter((e) => e.ex < 0);
+    const bits = [];
+    if (ov.length) bits.push(`${fmt(ov.reduce((s, e) => s + e.ex, 0))} kcal en trop (${dl(ov)})`);
+    if (un.length) bits.push(`${fmt(-un.reduce((s, e) => s + e.ex, 0))} kcal pas mangées (${dl(un)})`);
+    cd = `Report du mois : ${bits.join(" et ")}, réparti${bits.length > 1 ? "s" : ""} sur les jours suivants → ${c.cut > 0 ? "−" : "+"}${fmt(Math.abs(c.cut))} kcal aujourd'hui.`;
+    if (c.want > 0 && c.want - c.cut >= 1) cd += ` Ta limite ne descend pas sous ${fmt(floorKcal())} kcal : ${fmt(c.want - c.cut)} kcal/jour ne peuvent pas être rattrapés.`;
+    if (c.want < 0 && -c.want > RAISE_MAX) cd += ` On ne rajoute jamais plus de ${RAISE_MAX} kcal sur une journée.`;
   }
   $("carryDetail").textContent = cd;
   $("carryDetail").style.display = cd ? "" : "none";
@@ -411,6 +444,7 @@ function renderBudget() {
   $("actDetail").textContent = parts.length
     ? `Calories brûlées en plus : ${parts.join(" · ")}` + (S.profile.eatBack ? " (ajoutées à ta limite)" : " (non ajoutées à ta limite)")
     : "";
+  renderPlan(); // heures des repas : les kcal de chaque repas suivent ce qui est mangé
 }
 
 const openPlats = new Set(); // `at` des plats dépliés dans « Repas du jour »
@@ -535,6 +569,152 @@ function onActivity() {
 }
 ["steps", "sportH", "dayWeight"].forEach((id) => $(id).addEventListener("input", onActivity));
 $("sportType").addEventListener("change", onActivity);
+
+/* ================= QUAND MANGER : ta nuit -> heures des repas + kcal de chaque repas =================
+   Réveil (noté le matin, sinon ton heure habituelle) et coucher prévu (ton heure habituelle, médiane des 14 dernières nuits) :
+   - 1er repas ≈ 45 min après le réveil, dernier repas 3 h avant de dormir, les autres répartis à intervalles égaux ;
+   - kcal : ce qui reste de l'objectif du jour est partagé entre les repas pas encore faits, selon leur poids
+     (ex. 3 repas : 30 / 40 / 30 %). Un repas sauté ou trop léger => les suivants récupèrent la différence. */
+const MEAL_W = { 1: [1], 2: [0.45, 0.55], 3: [0.3, 0.4, 0.3], 4: [0.25, 0.35, 0.1, 0.3], 5: [0.2, 0.1, 0.35, 0.1, 0.25], 6: [0.2, 0.1, 0.3, 0.1, 0.2, 0.1] };
+const sched = () => (S.sched && typeof S.sched === "object" ? S.sched : (S.sched = { n: 3 }));
+const toMin = (s) => { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ""); return m ? +m[1] * 60 + +m[2] : null; };
+const hm = (min) => { const x = ((Math.round(min) % 1440) + 1440) % 1440; return `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; };
+const durTxt = (min) => { const h = Math.floor(min / 60), m = Math.round(min % 60); return h ? `${h} h${m ? " " + String(m).padStart(2, "0") : ""}` : `${m} min`; };
+const r5 = (m) => Math.round(m / 5) * 5;
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const median = (a) => { const s = a.slice().sort((x, y) => x - y), i = s.length >> 1; return s.length % 2 ? s[i] : (s[i - 1] + s[i]) / 2; };
+// heure d'endormissement ramenée sur la soirée : 00:40 -> 24:40 (pour pouvoir faire des moyennes)
+const bedMin = (s) => { const b = toMin(s); return b < 720 ? b + 1440 : b; };
+const sleepDur = (sl) => { let x = toMin(sl.wake) - toMin(sl.bed); if (x <= 0) x += 1440; return x; };
+// tes heures habituelles (14 dernières nuits notées avant ce jour)
+function usualSleep(k) {
+  const ks = Object.keys(S.days).filter((x) => x < k && S.days[x].sleep).sort().slice(-14);
+  if (!ks.length) return { bed: 23 * 60 + 30, wake: 7 * 60 + 30, n: 0 };
+  return { bed: r5(median(ks.map((x) => bedMin(S.days[x].sleep.bed)))), wake: r5(median(ks.map((x) => toMin(S.days[x].sleep.wake)))), n: ks.length };
+}
+function mealName(t, w, n) {
+  if (n === 1) return "Repas";
+  if (w <= 0.12) return "Collation";
+  const h = t / 60;
+  return h < 10.5 ? "Petit-déjeuner" : h < 15 ? "Déjeuner" : h < 17.5 ? "Goûter" : "Dîner";
+}
+function mealPlan(k) {
+  const c = calc(k);
+  if (!c) return null;
+  const d = day(k), u = usualSleep(k), n = sched().n, sl = d.sleep;
+  const W = sl ? toMin(sl.wake) : u.wake;
+  let B = u.bed; // coucher prévu ce soir
+  if (B - W < 10 * 60 || B - W > 20 * 60) B = W + 16 * 60;
+  const first = r5(W + 45), last = Math.max(first, r5(B - 180));
+  const times = n === 1 ? [r5(first + (last - first) * 0.45)] : Array.from({ length: n }, (_, i) => r5(first + ((last - first) * i) / (n - 1)));
+  const ws = MEAL_W[n];
+  const slots = times.map((t, i) => ({
+    t, w: ws[i], name: mealName(t, ws[i], n), eaten: 0, kcal: 0,
+    lo: i ? (times[i - 1] + t) / 2 : W - 120, hi: i < n - 1 ? (t + times[i + 1]) / 2 : Math.max(t + 30, B - 120), // plus de repas 2 h avant de dormir
+  }));
+  // ce qui a été noté aujourd'hui, rangé dans le repas le plus proche (selon l'heure d'ajout)
+  for (const e of d.foods) {
+    if (!e.at) continue;
+    const dt = new Date(e.at);
+    if (iso(dt) !== k) continue;
+    const m = dt.getHours() * 60 + dt.getMinutes();
+    const s = slots.find((x) => m >= x.lo && m < x.hi);
+    if (s) s.eaten += kcalOf(e);
+  }
+  const t0 = today(), now = k === t0 ? nowMin() : k < t0 ? Infinity : -Infinity;
+  const remaining = c.goal - c.eaten;
+  for (const s of slots) s.st = s.eaten >= 1 ? "done" : now >= s.hi ? "past" : now >= s.lo && now >= s.t - 30 ? "now" : "next";
+  const pend = slots.filter((s) => s.st === "now" || s.st === "next");
+  const wsum = pend.reduce((a, s) => a + s.w, 0);
+  for (const s of pend) s.kcal = remaining > 0 && wsum ? Math.round((remaining * s.w) / wsum / 10) * 10 : 0;
+  return { c, n, W, B, first, last, slots, next: pend[0] || null, remaining, now, sl, u, gap: n > 1 ? (last - first) / (n - 1) : 0 };
+}
+// kcal prévues pour le prochain repas d'aujourd'hui (0 si rien) : proposé comme budget (prédiction, recettes)
+function nextMealKcal() {
+  if (cur !== today() || !S.profile) return 0;
+  const p = mealPlan(cur);
+  return p && p.next ? p.next.kcal : 0;
+}
+
+let planEdit = false; // formulaire « ma nuit » ouvert
+function renderPlan() {
+  const el = $("planCard");
+  if (!S.profile || cur !== today()) { el.style.display = "none"; el._key = ""; return; }
+  const p = mealPlan(cur);
+  el.style.display = "";
+  const form = planEdit || !p.sl;
+  // ne pas effacer les heures en train d'être choisies
+  if (form && el.querySelector("#plBed") && el.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+  const now = p.now;
+  let night;
+  if (form) {
+    const bed = p.sl ? p.sl.bed : hm(p.u.bed);
+    const wake = p.sl ? p.sl.wake : now < 13 * 60 && now > 3 * 60 ? hm(r5(now - 15)) : hm(p.u.wake);
+    night = `<div class="pl-form">
+      <div class="small muted" style="margin-bottom:10px">${p.sl ? "Corrige ta nuit :" : "Note ta nuit : tes repas se calent sur ton réveil."}</div>
+      <div class="row">
+        <div><label for="plBed">Endormi à</label><input type="time" id="plBed" value="${bed}"></div>
+        <div><label for="plWake">Réveillé à</label><input type="time" id="plWake" value="${wake}"></div>
+      </div>
+      <button type="button" class="primary" id="plSave">Valider</button>
+      ${p.sl ? `<button type="button" class="ghost lnk" id="plCancel">Annuler</button>` : ""}
+    </div>`;
+  } else {
+    const dur = sleepDur(p.sl);
+    night = `<div class="pl-night"><span class="ic" aria-hidden="true">😴</span>
+      <div class="tx">Endormi <b>${p.sl.bed}</b> · réveillé <b>${p.sl.wake}</b><div class="small muted">${durTxt(dur)} de sommeil</div></div>
+      <button type="button" id="plEdit">Modifier</button></div>`;
+  }
+  const seg = `<div class="pl-n"><span class="small muted">Repas par jour</span><div class="seg" role="group" aria-label="Nombre de repas par jour">${[1, 2, 3, 4, 5, 6]
+    .map((i) => `<button type="button" data-meals="${i}" class="${i === p.n ? "on" : ""}" aria-pressed="${i === p.n}">${i}</button>`).join("")}</div></div>`;
+
+  // prochain repas
+  let next;
+  const nx = p.next;
+  if (nx) {
+    const dt = nx.t - now;
+    const when = nx.st === "now" ? (dt > 0 ? `dans ${durTxt(dt)}` : dt > -20 ? "c'est l'heure" : `en retard de ${durTxt(-dt)}`) : `dans ${durTxt(dt)}`;
+    const kc = p.remaining <= 0
+      ? `<b>0</b><span>objectif atteint</span>`
+      : `<b>≈ ${fmt(nx.kcal)}</b><span>kcal</span>`;
+    next = `<div class="pl-next"><div class="t">${hm(nx.t)}</div><div class="info"><b>${esc(nx.name)}</b><span>${when}</span></div><div class="k">${kc}</div></div>`;
+  } else if (p.remaining >= 50 && now < p.B - 120) {
+    next = `<div class="pl-next idle"><div class="info"><b>Repas du jour terminés</b><span>Il te reste ${fmt(p.remaining)} kcal : une collation légère possible jusqu'à ${hm(p.B - 120)}.</span></div></div>`;
+  } else {
+    next = `<div class="pl-next idle"><div class="info"><b>C'est fini pour aujourd'hui</b><span>${p.remaining >= 50 && carryOn() ? `Il restait ${fmt(p.remaining)} kcal : elles seront rendues sur les jours suivants (jusqu'à ${UNDER_MAX}). ` : ""}Prochain repas demain, environ 45 min après ton réveil.</span></div></div>`;
+  }
+
+  const rows = p.slots.map((s) => {
+    const kc = s.st === "done" ? `✓ ${fmt(s.eaten)} kcal` : s.st === "past" ? "sauté" : `≈ ${fmt(s.kcal)} kcal`;
+    return `<div class="sl ${s.st}"><span class="dot" aria-hidden="true"></span><span class="tm">${hm(s.t)}</span><span class="nm">${esc(s.name)}</span><span class="kc">${kc}</span></div>`;
+  }).join("");
+
+  const tips = [];
+  if (p.sl && sleepDur(p.sl) < 7 * 60) tips.push(`Nuit courte : le manque de sommeil augmente la faim. Mise sur les protéines et les légumes, et évite de grignoter le soir.`);
+  if (p.next && p.n < 6 && p.gap > 5 * 60) tips.push(`Plus de 5 h entre tes repas (${durTxt(p.gap)}) : si tu as faim entre deux, passe à ${p.n + 1} repas, les kcal seront réparties automatiquement.`);
+  if (p.n > 1 && p.gap < 150) tips.push(`Repas très rapprochés (toutes les ${durTxt(p.gap)}) : garde-les légers, ou choisis moins de repas.`);
+  const foot = `<div class="pl-foot">Fenêtre de repas ${hm(p.first)} → ${hm(p.last)} · coucher prévu ≈ ${hm(p.B)}${p.u.n >= 3 ? " (ton heure habituelle)" : ""} · dernier repas 3 h avant de dormir. Les kcal se recalculent après chaque repas noté.</div>`;
+
+  el.innerHTML = `<div class="pl-top"><h2>Quand manger</h2><span class="small muted">objectif ${fmt(p.c.goal)} kcal</span></div>
+    ${night}${seg}${next}<div class="slots">${rows}</div>${foot}${tips.map((t) => `<div class="pl-tip">${esc(t)}</div>`).join("")}`;
+}
+$("planCard").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.dataset.meals) { sched().n = +b.dataset.meals; save(); renderPlan(); return; }
+  if (b.id === "plEdit") { planEdit = true; renderPlan(); }
+  else if (b.id === "plCancel") { planEdit = false; renderPlan(); }
+  else if (b.id === "plSave") {
+    const bed = $("plBed").value, wake = $("plWake").value;
+    if (toMin(bed) == null || toMin(wake) == null) return toast("Choisis les deux heures");
+    const dur = sleepDur({ bed, wake });
+    if (dur > 16 * 60) return toast("Plus de 16 h de sommeil ? Vérifie les heures");
+    day(cur, true).sleep = { bed: hm(toMin(bed)), wake: hm(toMin(wake)) };
+    planEdit = false; save(); renderPlan();
+    toast(`Nuit notée : ${durTxt(dur)} de sommeil`);
+  }
+});
+// l'heure avance : « dans 1 h 20 », repas en cours, repas sauté… mis à jour chaque minute
+setInterval(() => { if (document.visibilityState === "visible" && $("v-jour").classList.contains("on")) renderPlan(); }, 60000);
 
 /* ---- en haut de « Jour » : pesée du matin + rappel des mesures du dimanche ---- */
 function renderMorning() {
@@ -681,7 +861,7 @@ function updatePreview() {
 $("addFood").onclick = () => {
   const p = pending(); if (!p) return;
   if (p.isNew && !S.custom.some((f) => norm(f.n) === norm(p.n))) S.custom.push({ n: p.n, k: p.k100, p: 0 });
-  day(cur, true).foods.push({ n: p.n, g: p.g, k100: p.k100 });
+  day(cur, true).foods.push({ n: p.n, g: p.g, k100: p.k100, at: Date.now() });
   save();
   $("foodSearch").value = ""; $("grams").value = ""; $("customKcal").value = "";
   $("customKcalWrap").style.display = "none"; $("portionChips").innerHTML = "";
@@ -999,8 +1179,8 @@ function showPredPrep() {
   const n = RV.files.length;
   const shots = RV.urls.map((u, i) => `<div class="sh"><img src="${u}" alt="Photo ${i + 1}"><button type="button" data-rmshot="${i}" aria-label="Retirer cette photo">✕</button></div>`).join("");
   const add = n < 3 ? `<label class="add${n ? "" : " solo"}" for="addInput" role="button"><b>+</b>${n ? "Emballage, étiquette…" : "Photo du plat (facultatif)"}</label>` : "";
-  const left = leftToday();
-  const chips = (left >= 50 ? [[left, `Il me reste ${fmt(left)}`]] : []).concat([500, 800, 1000].filter((v) => v !== left).map((v) => [v, fmt(v)]));
+  const left = leftToday(), meal = nextMealKcal();
+  const chips = (meal >= 50 && meal < left ? [[meal, `Ce repas : ${fmt(meal)}`]] : []).concat(left >= 50 ? [[left, `Il me reste ${fmt(left)}`]] : []).concat([500, 800, 1000].filter((v) => v !== left && v !== meal).map((v) => [v, fmt(v)]));
   setSheet(`<p class="small muted" style="margin:0 0 10px">Avant de te servir : montre ou décris le plat, je te dis combien de grammes tu peux en prendre sans dépasser ton budget.</p>
       <div class="shots">${shots}${add}</div>
       <div class="lbl">Le plat</div>
@@ -1200,10 +1380,10 @@ document.addEventListener("error", (ev) => { const t = ev.target; if (t && t.tag
 
 /* -- écran Recettes -- */
 function renderRecettes() {
-  const left = leftToday(), c = calc(cur);
-  if (!RC.kcalTouched) $("rcKcal").value = left >= 150 ? left : c && c.goal >= 150 ? Math.round(c.goal / 10) * 10 : "";
+  const left = leftToday(), c = calc(cur), meal = nextMealKcal();
+  if (!RC.kcalTouched) $("rcKcal").value = meal >= 150 && meal < left ? meal : left >= 150 ? left : c && c.goal >= 150 ? Math.round(c.goal / 10) * 10 : "";
   const v = num($("rcKcal").value);
-  const chips = (left >= 150 ? [[left, `Il me reste ${fmt(left)}`]] : []).concat([600, 800, 1000, 1200].filter((x) => x !== left).map((x) => [x, fmt(x)]));
+  const chips = (meal >= 150 && meal < left ? [[meal, `Ce repas : ${fmt(meal)}`]] : []).concat(left >= 150 ? [[left, `Il me reste ${fmt(left)}`]] : []).concat([600, 800, 1000, 1200].filter((x) => x !== left && x !== meal).map((x) => [x, fmt(x)]));
   $("rcBud").innerHTML = chips.map(([x, t]) => `<button type="button" data-rbud="${x}" class="${x === v ? "on" : ""}">${t}</button>`).join("");
   $("rcTags").innerHTML = RC_TAGS.map((t) => `<button type="button" data-tag="${esc(t)}" class="${RC.tags.has(t) ? "on" : ""}" aria-pressed="${RC.tags.has(t)}">${esc(t)}</button>`).join("");
   renderRcOut();
@@ -1503,14 +1683,17 @@ function renderMonth() {
   $("mGoal").textContent = goalKg ? `${fmt1(goalKg)} kg` : "–";
   $("mEst").textContent = tracked.length ? `${estKg >= 0 ? "−" : "+"}${fmt1(Math.abs(estKg))} kg` : "–";
   $("mBar").style.width = goalKg ? Math.max(0, Math.min(100, (estKg / goalKg) * 100)) + "%" : "0";
-  // dépassements du mois répartis sur les jours suivants
+  // écarts du mois (trop / pas assez mangé) répartis sur les jours suivants
   const evs = p && carryOn() ? monthCarry(curMonth).events : [];
-  const exTot = evs.reduce((s, e) => s + e.ex, 0);
-  $("mCarryRow").style.display = exTot >= 1 ? "" : "none";
-  if (exTot >= 1) {
+  const ovTot = evs.reduce((s, e) => s + Math.max(0, e.ex), 0), unTot = -evs.reduce((s, e) => s + Math.min(0, e.ex), 0);
+  $("mCarryRow").style.display = ovTot >= 1 || unTot >= 1 ? "" : "none";
+  if (ovTot >= 1 || unTot >= 1) {
     const ref = curMonth === today().slice(0, 7) ? today() : `${curMonth}-${String(dim(curMonth)).padStart(2, "0")}`;
     const cNow = calc(ref);
-    $("mCarry").textContent = `${fmt(exTot)} kcal` + (cNow && cNow.cut >= 1 ? ` (−${fmt(cNow.cut)}/jour)` : "");
+    const parts = [];
+    if (ovTot >= 1) parts.push(`${fmt(ovTot)} en trop`);
+    if (unTot >= 1) parts.push(`${fmt(unTot)} pas mangées`);
+    $("mCarry").textContent = parts.join(" · ") + " kcal" + (cNow && Math.abs(cNow.cut) >= 1 ? ` (${cNow.cut > 0 ? "−" : "+"}${fmt(Math.abs(cNow.cut))}/jour)` : "");
   }
   const ws = data.filter((x) => x.d && x.d.weight);
   if (ws.length >= 2) {

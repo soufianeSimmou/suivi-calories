@@ -41,9 +41,23 @@ et/ou décris-le (« lasagnes bolognaise maison », dictée possible), puis indi
 
 Calculs : Mifflin-St Jeor × facteur d'activité, 1 kg ≈ 7 700 kcal, déficit = objectif du mois × 7 700 / jours du mois.
 
-**Rattrapage des dépassements** (Profil, activé par défaut) : un jour noté au-dessus de la limite est réparti sur les jours
-suivants du même mois. Ex. limite 1 700, mangé 2 500 le 2 d'un mois de 30 jours → 800 ÷ 28 = −29 kcal/jour du 3 au 30.
-La limite ne descend jamais sous 1 500 kcal (homme) / 1 200 kcal (femme) ; un jour sans rien de noté ne compte pas.
+**Report des écarts** (Profil, activé par défaut), dans les deux sens, sur les jours suivants du même mois :
+- **trop mangé** : ce qui dépasse la limite est retiré. Ex. limite 1 700, mangé 2 500 le 2 d'un mois de 30 jours → 800 ÷ 28 = −29 kcal/jour du 3 au 30 ;
+- **pas assez mangé** : ce qui manque pour atteindre l'objectif est rendu (+), une fois la journée terminée, au plus 700 kcal par jour
+  (au-delà c'est sûrement un repas oublié de noter).
+La limite ne descend jamais sous 1 500 kcal (homme) / 1 200 kcal (femme) et ne monte jamais de plus de 500 kcal sur un jour ;
+un jour sans rien de noté ne compte pas.
+
+## Quand manger
+
+Carte sur **Jour** (aujourd'hui) : note ta nuit (« endormi à », « réveillé à ») et choisis ton nombre de repas par jour (1 à 6).
+- Coucher prévu = médiane de tes 14 dernières nuits (23:30 par défaut). 1er repas ≈ 45 min après le réveil, dernier repas 3 h avant
+  de dormir, les autres à intervalles égaux ; plus aucun repas 2 h avant de dormir.
+- Kcal : ce qui reste de l'objectif du jour est partagé entre les repas pas encore faits (3 repas : 30 / 40 / 30 % ; 4 et plus :
+  avec collations). Chaque aliment noté a son heure (`at`) et compte pour le repas le plus proche ; un repas sauté ou léger
+  redonne ses kcal aux suivants. Mise à jour chaque minute (« dans 1 h 20 », « en retard de… »).
+- « Ce repas : X » est proposé comme budget dans la Prédiction et les Recettes.
+- Données : `days[jour].sleep = { bed, wake }` (HH:MM), `sched = { n }`.
 
 ## Suivi du corps
 

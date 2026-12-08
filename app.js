@@ -378,9 +378,10 @@ document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click
 function dayLabel(k) {
   const t = today();
   const long = parseIso(k).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
-  if (k === t) return `Aujourd'hui<small>${long}</small>`;
-  if (k === addDays(t, -1)) return `Hier<small>${long}</small>`;
-  return `${long.charAt(0).toUpperCase() + long.slice(1)}<small>${parseIso(k).getFullYear()}</small>`;
+  if (k === t) return `<small>${long}</small>Aujourd'hui`;
+  if (k === addDays(t, -1)) return `<small>${long}</small>Hier`;
+  const sh = parseIso(k).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+  return `<small>${parseIso(k).getFullYear()}</small>${sh.charAt(0).toUpperCase() + sh.slice(1)}`;
 }
 
 function renderBudget() {
@@ -392,7 +393,7 @@ function renderBudget() {
   const remaining = target - c.eaten;
   const ratio = Math.min(1, c.eaten / Math.max(1, target));
   const circ = 2 * Math.PI * 52;
-  let cls = "ok", color = "var(--accent)", msg;
+  let cls = "ok", color = "url(#rgOk)", msg;
   const restM = dim(cur.slice(0, 7)) - +cur.slice(8);
   if (c.eaten === 0) msg = `Rien de noté pour l'instant. Tu peux manger jusqu'à ${fmt(target)} kcal.`;
   else if (c.eaten <= target && cur < today() && carryOn() && remaining >= 1 && restM > 0) {
@@ -400,22 +401,23 @@ function renderBudget() {
     msg = `Pas assez mangé : ${fmt(remaining)} kcal sous l'objectif. ${fmt(giv)} kcal sont rendues sur les ${restM} jour${restM > 1 ? "s" : ""} suivant${restM > 1 ? "s" : ""} du mois (+${fmt(giv / restM)} kcal/jour).`;
   }
   else if (c.eaten <= target) msg = `✓ Dans l'objectif. Il te reste ${fmt(remaining)} kcal.`;
-  else if (c.eaten <= c.limit) { cls = "warn"; color = "var(--warn)"; msg = `⚠ Objectif dépassé de ${fmt(c.eaten - target)} kcal, mais encore sous la limite (${fmt(c.limit - c.eaten)} kcal de marge).`; }
+  else if (c.eaten <= c.limit) { cls = "warn"; color = "url(#rgWarn)"; msg = `⚠ Objectif dépassé de ${fmt(c.eaten - target)} kcal, mais encore sous la limite (${fmt(c.limit - c.eaten)} kcal de marge).`; }
   else {
-    cls = "bad"; color = "var(--bad)"; msg = `✕ Limite dépassée de ${fmt(c.eaten - c.limit)} kcal.`;
+    cls = "bad"; color = "url(#rgBad)"; msg = `✕ Limite dépassée de ${fmt(c.eaten - c.limit)} kcal.`;
     const rest = restM;
     if (carryOn() && rest > 0) msg += ` Ce sera rattrapé : −${fmt((c.eaten - c.limit) / rest)} kcal par jour sur les ${rest} jour${rest > 1 ? "s" : ""} restant${rest > 1 ? "s" : ""} du mois.`;
   }
 
   const arc = $("ringArc");
   arc.setAttribute("stroke", color);
+  arc.style.filter = `drop-shadow(0 0 6px ${cls === "ok" ? "rgba(48,209,88,.3)" : cls === "warn" ? "rgba(255,159,10,.35)" : "rgba(255,45,85,.35)"})`;
   arc.setAttribute("stroke-dasharray", `${(ratio * circ).toFixed(1)} ${circ.toFixed(1)}`);
   $("ringMain").textContent = remaining >= 0 ? fmt(remaining) : "+" + fmt(-remaining);
   $("ringSub").textContent = remaining >= 0 ? "kcal restantes" : "kcal en trop";
-  $("kEaten").textContent = fmt(c.eaten) + " kcal";
-  $("kGoal").textContent = fmt(c.goal) + " kcal";
+  $("kEaten").textContent = fmt(c.eaten);
+  $("kGoal").textContent = fmt(c.goal);
   $("kLimit").textContent = fmt(c.limit) + " kcal";
-  $("kAct").textContent = fmt(c.act) + " kcal";
+  $("kAct").textContent = (c.act >= 1 ? "+" : "") + fmt(c.act);
   const st = $("status"); st.className = "status " + cls; st.textContent = msg;
 
   // report des écarts des jours précédents du mois (trop mangé : −, pas assez : +)
@@ -474,13 +476,15 @@ function renderMeal() {
   $("mealCard").style.display = d.foods.length ? "" : "none";
   if (!d.foods.length) { el.innerHTML = ""; return; }
   const total = kcalSum(d.foods);
+  const AV = ["var(--teal)", "var(--purple)", "var(--warn)", "var(--blue)", "var(--pink)", "var(--indigo)"];
   el.innerHTML = d.foods.map((e, i) => isPlat(e) ? platRow(e, i) : `
     <div class="it">
+      <span class="av" style="--c:${AV[(e.n || "?").charCodeAt(0) % AV.length]}" aria-hidden="true">${esc((e.n || "?").trim().charAt(0).toUpperCase())}</span>
       <div class="n daylink" data-edit="${i}"><div>${esc(e.n)}</div><div class="small muted">${fmt1(e.g)} g · ${fmt(e.k100)} kcal/100 g</div></div>
       <div class="v">${fmt(kcalOf(e))} kcal</div>
       <button data-del="${i}" aria-label="Supprimer">✕</button>
     </div>`).join("") +
-    `<div class="it"><div class="n"><b>Total</b></div><div class="v">${fmt(total)} kcal</div><button style="visibility:hidden">✕</button></div>`;
+    `<div class="it total"><div class="n"><b>Total</b></div><div class="v">${fmt(total)} <small class="muted">kcal</small></div></div>`;
 }
 function removeEntry(foods, e, label) {
   const i = foods.indexOf(e); if (i < 0) return;
@@ -661,11 +665,11 @@ function renderPlan() {
     </div>`;
   } else {
     const dur = sleepDur(p.sl);
-    night = `<div class="pl-night"><span class="ic" aria-hidden="true">😴</span>
-      <div class="tx">Endormi <b>${p.sl.bed}</b> · réveillé <b>${p.sl.wake}</b><div class="small muted">${durTxt(dur)} de sommeil</div></div>
+    night = `<div class="pl-night"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg></span>
+      <div class="tx"><b>${p.sl.bed} → ${p.sl.wake}</b><div class="small muted">${durTxt(dur)} de sommeil</div></div>
       <button type="button" id="plEdit">Modifier</button></div>`;
   }
-  const seg = `<div class="pl-n"><span class="small muted">Repas par jour</span><div class="seg" role="group" aria-label="Nombre de repas par jour">${[1, 2, 3, 4, 5, 6]
+  const seg = `<div class="pl-n"><span class="small muted">Repas par jour</span><div class="nseg" role="group" aria-label="Nombre de repas par jour">${[1, 2, 3, 4, 5, 6]
     .map((i) => `<button type="button" data-meals="${i}" class="${i === p.n ? "on" : ""}" aria-pressed="${i === p.n}">${i}</button>`).join("")}</div></div>`;
 
   // prochain repas
@@ -690,10 +694,10 @@ function renderPlan() {
   }).join("");
 
   const tips = [];
-  if (p.sl && sleepDur(p.sl) < 7 * 60) tips.push(`Nuit courte : le manque de sommeil augmente la faim. Mise sur les protéines et les légumes, et évite de grignoter le soir.`);
-  if (p.next && p.n < 6 && p.gap > 5 * 60) tips.push(`Plus de 5 h entre tes repas (${durTxt(p.gap)}) : si tu as faim entre deux, passe à ${p.n + 1} repas, les kcal seront réparties automatiquement.`);
+  if (p.sl && sleepDur(p.sl) < 7 * 60) tips.push(`Nuit courte : tu auras plus faim aujourd'hui. Mise sur les protéines et les légumes.`);
+  if (p.next && p.n < 6 && p.gap > 5 * 60) tips.push(`${durTxt(p.gap)} entre tes repas : si tu as faim entre deux, passe à ${p.n + 1} repas.`);
   if (p.n > 1 && p.gap < 150) tips.push(`Repas très rapprochés (toutes les ${durTxt(p.gap)}) : garde-les légers, ou choisis moins de repas.`);
-  const foot = `<div class="pl-foot">Fenêtre de repas ${hm(p.first)} → ${hm(p.last)} · coucher prévu ≈ ${hm(p.B)}${p.u.n >= 3 ? " (ton heure habituelle)" : ""} · dernier repas 3 h avant de dormir. Les kcal se recalculent après chaque repas noté.</div>`;
+  const foot = `<div class="pl-foot">Coucher prévu ≈ ${hm(p.B)}${p.u.n >= 3 ? " (ton heure habituelle)" : ""} · dernier repas 3 h avant. Les kcal se recalculent à chaque repas noté.</div>`;
 
   el.innerHTML = `<div class="pl-top"><h2>Quand manger</h2><span class="small muted">objectif ${fmt(p.c.goal)} kcal</span></div>
     ${night}${seg}${next}<div class="slots">${rows}</div>${foot}${tips.map((t) => `<div class="pl-tip">${esc(t)}</div>`).join("")}`;
@@ -749,7 +753,7 @@ $("morningCard").addEventListener("click", (ev) => {
   if (b.id === "mwOk") saveMorningWeight();
   else if (b.id === "mwSkip") { ui().weighSkip = cur; save(); renderMorning(); }
   else if (b.id === "bdSkip") { ui().bodySkip = cur; save(); renderMorning(); }
-  else if (b.id === "bdGo") { $("bodyCard").scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => $("bWaist").focus({ preventScroll: true }), 350); }
+  else if (b.id === "bdGo") { $("bodyCard").open = true; $("bodyCard").scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => $("bWaist").focus({ preventScroll: true }), 350); }
 });
 $("morningCard").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && ev.target.id === "mwIn") { ev.preventDefault(); saveMorningWeight(); } });
 
@@ -952,7 +956,7 @@ function showPrep() {
       <p class="prep-help">L'IA lit aussi le texte des emballages (marque, poids, tableau nutritionnel, code-barres) et cherche les vraies calories du produit sur Open Food Facts.</p>`,
     `<button class="primary" id="prGo">Analyser</button>`, true);
 }
-["photoBtn", "libBtn"].forEach((id) => $(id).addEventListener("click", (ev) => {
+["photoBtn", "libBtn", "fab"].forEach((id) => $(id).addEventListener("click", (ev) => {
   if (!aiReady()) { ev.preventDefault(); sheetNoKey(); }
 }));
 $("descBtn").onclick = () => sheetDescribe();
@@ -1664,7 +1668,7 @@ function monthData(ym) {
 function renderMonth() {
   const [y, m] = curMonth.split("-").map(Number);
   const label = new Date(y, m - 1, 1).toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
-  $("monthLabel").innerHTML = label.charAt(0).toUpperCase() + label.slice(1);
+  $("monthLabel").innerHTML = `<small>Bilan du mois</small>${label.charAt(0).toUpperCase() + label.slice(1)}`;
   $("nextMonth").disabled = curMonth >= today().slice(0, 7);
 
   const data = monthData(curMonth);
@@ -1693,7 +1697,8 @@ function renderMonth() {
     const parts = [];
     if (ovTot >= 1) parts.push(`${fmt(ovTot)} en trop`);
     if (unTot >= 1) parts.push(`${fmt(unTot)} pas mangées`);
-    $("mCarry").textContent = parts.join(" · ") + " kcal" + (cNow && Math.abs(cNow.cut) >= 1 ? ` (${cNow.cut > 0 ? "−" : "+"}${fmt(Math.abs(cNow.cut))}/jour)` : "");
+    const perDay = cNow && Math.abs(cNow.cut) >= 1 ? `${cNow.cut > 0 ? "−" : "+"}${fmt(Math.abs(cNow.cut))} kcal/jour` : "réparti";
+    $("mCarry").innerHTML = `${perDay}<small class="muted" style="display:block;font-weight:500">${parts.join(" · ")} kcal</small>`;
   }
   const ws = data.filter((x) => x.d && x.d.weight);
   if (ws.length >= 2) {

@@ -1,6 +1,8 @@
 "use strict";
 
 /* ---------- stockage ---------- */
+// version affichée en bas du Profil : la même que VERSION dans sw.js
+const APP_VERSION = "v14";
 const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
@@ -2494,6 +2496,7 @@ renderDay();
 if (!S.profile) go("profil");
 
 // mise à jour automatique : nouvelle version publiée => l'app se recharge toute seule
+$("appVer").textContent = `Suivi Calories · version ${APP_VERSION}`;
 if ("serviceWorker" in navigator) {
   const hadSw = !!navigator.serviceWorker.controller;
   let reloaded = false;

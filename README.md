@@ -4,7 +4,7 @@ Web app iPhone (PWA) pour suivre un régime : aliments en grammes → calories, 
 
 - Les données restent sur le téléphone (localStorage). Bouton Exporter/Importer dans Profil pour sauvegarder.
 - Installation iPhone : ouvrir le lien dans **Safari** → bouton Partager → **Sur l'écran d'accueil**.
-- Après une modification du code, augmenter `VERSION` dans `sw.js`.
+- Après une modification du code, augmenter `VERSION` dans `sw.js` et `APP_VERSION` dans `app.js` (affichée en bas du Profil).
 
 ## Plat en photo (IA Groq)
 

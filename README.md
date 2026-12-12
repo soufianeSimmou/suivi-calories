@@ -26,6 +26,23 @@ et l'app l'ajoute comme **une seule ligne** (miniature + nom + total kcal, déta
 - Fichiers : `ai.js` (appel Groq, `window.AI`), `app.js` (interface). Entrée plat :
   `{ type: "plat", n, photo, items: [{ n, g, k100 }], at }` — toutes les sommes passent par `kcalOf(entrée)`.
 
+## Précision des calories : base d'aliments, marques, code-barres
+
+- **Base locale** (`foods.js`, ~315 aliments, hors ligne) : aliments de base (Ciqual), pizzas par type et par taille
+  (part 1/8, 26 / 30 / 33 cm), fast-food (McDo, Burger King, KFC, kebab, tacos), plats maison, viennoiseries, desserts,
+  marques courantes (Nutella, Kinder, Twix, Oreo, Prince…), boissons. Format :
+  `[nom, kcal/100 g, portion g, nom de portion, [[g, autre portion]…], "mots-clés"]` (ex. « mcdo » trouve les produits McDonald's).
+- **Aliment par aliment** : la recherche montre d'abord la base, puis les **produits de marque d'Open Food Facts** (en ligne,
+  les plus scannés d'abord). Les portions s'affichent en boutons (« 1 part (1/8) · 55 g », « pizza entière (30 cm) · 450 g »).
+- **Scanner** (icône à droite du champ de recherche) : code-barres lu à la caméra → produit exact sur Open Food Facts.
+  Safari n'a pas de lecteur intégré : le lecteur ZXing (`barcode-detector` 3.0.8, WebAssembly) est chargé depuis jsDelivr au
+  premier scan. Sans caméra, on tape les chiffres du code.
+- Un produit de marque choisi ou scanné est **gardé dans tes aliments** (retrouvé hors ligne, en tête de recherche).
+- **Résultat de l'IA** : quand l'IA nomme un aliment de la base (« Pizza reine », « Big Mac », « Riz blanc cuit »), la valeur
+  de la base remplace son estimation (badge « Base d'aliments »). Touche un ingrédient pour choisir le bon aliment ou produit :
+  la correction est **retenue** (`S.alias`) et appliquée aux analyses suivantes (badge « Ta correction »).
+- Règle IA : une pizza individuelle est comptée **entière** et en une seule ligne (plus « une portion » d'un plat à partager).
+
 ## Prédiction : combien de grammes me servir ?
 
 Sur **Jour**, « Prédiction : combien j'en prends ? » : **avant** de manger, montre le plat (photo facultative, jusqu'à 3)

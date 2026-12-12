@@ -18,7 +18,7 @@ function okRecipe(r) {
 const PIC_RE = /^https:\/\/(upload|thumb)\.wikimedia\.org\/[^\s"<>\\]+$/;
 const okPic = (u) => typeof u === "string" && u.length < 600 && PIC_RE.test(u);
 function sanitize(d) {
-  const out = { profile: null, days: {}, custom: [], ...d };
+  const out = { profile: null, days: {}, custom: [], alias: {}, ...d };
   if (!out.days || typeof out.days !== "object" || Array.isArray(out.days)) out.days = {};
   if (!Array.isArray(out.custom)) out.custom = [];
   // recettes : la dernière liste proposée + les recettes gardées
@@ -113,26 +113,126 @@ function day(k, create) {
 }
 
 /* ---------- aliments ---------- */
+// base = tes aliments (perso, produits scannés) + foods.js. f : { n, k (kcal/100 g), p (portion g), pl, more [[g, nom]], tags, brand, src, ean }
+let foodsCache = null, foodsKey = "";
 function allFoods() {
-  const custom = S.custom.map((f) => ({ n: f.n, k: f.k, p: f.p || 0, pl: f.pl || "1 portion", custom: true }));
+  const key = JSON.stringify(S.custom);
+  if (foodsCache && key === foodsKey) return foodsCache;
+  const custom = S.custom.map((f) => ({ n: f.n, k: f.k, p: f.p || 0, pl: f.pl || "1 portion", more: f.more || [], tags: f.brand || "", brand: f.brand || "", src: f.src || "", ean: f.ean || "", custom: true }));
   const names = new Set(custom.map((f) => norm(f.n)));
-  const base = FOODS.filter((f) => !names.has(norm(f[0]))).map((f) => ({ n: f[0], k: f[1], p: f[2] || 0, pl: f[3] || "" }));
-  return custom.concat(base);
+  const base = FOODS.filter((f) => !names.has(norm(f[0]))).map((f) => ({ n: f[0], k: f[1], p: f[2] || 0, pl: f[3] || "", more: f[4] || [], tags: f[5] || "" }));
+  foodsKey = key;
+  return (foodsCache = custom.concat(base));
 }
+// mots d'un nom, sans accents ni pluriel (« frites » = « frite », « mcdonald's » = « mcdonald s »)
+const toks = (s) => norm(String(s || "")).split(/[^a-z0-9&]+/).filter(Boolean).map((w) => (w.length > 3 ? w.replace(/[sx]$/, "") : w));
 function searchFoods(q, limit = 30) {
-  const words = norm(q).split(/\s+/).filter(Boolean);
-  if (!words.length) return [];
+  const ws = toks(q);
+  if (!ws.length) return [];
   return allFoods()
     .map((f) => {
-      const n = norm(f.n);
-      if (!words.every((w) => n.includes(w))) return null;
-      const score = (n.startsWith(words[0]) ? 0 : 1) + (f.custom ? -0.5 : 0);
-      return { f, score };
+      const nt = toks(f.n), tt = toks(f.tags);
+      let score = 0;
+      for (const w of ws) {
+        if (nt.some((x) => x.startsWith(w))) continue;
+        if (nt.some((x) => x.includes(w))) { score += 1; continue; }
+        if (tt.some((x) => x.startsWith(w))) { score += 1.5; continue; }
+        return null;
+      }
+      if (!nt.length || !nt[0].startsWith(ws[0])) score += 1;
+      return { f, score: score - (f.custom ? 0.5 : 0) + nt.length * 0.03 };
     })
     .filter(Boolean)
     .sort((a, b) => a.score - b.score || a.f.n.localeCompare(b.f.n))
     .slice(0, limit)
     .map((x) => x.f);
+}
+
+/* ---- produits de marque : Open Food Facts (en ligne, avec cache) ---- */
+// produit OFF -> aliment de l'app (portion = celle de l'étiquette, sinon le paquet s'il est individuel)
+function offFood(x) {
+  const n = (x.brand && !norm(x.n).includes(norm(x.brand)) ? `${x.n} · ${x.brand}` : x.n).slice(0, 60);
+  // pas de portion indiquée : le paquet seulement s'il est individuel (barre, canette, pot de yaourt)
+  let p = x.serving || (x.pack && x.pack <= 250 ? x.pack : 0), pl = x.serving ? "1 portion" : "le paquet", more = [];
+  if (!x.serving) {
+    // portions de l'aliment équivalent de la base (Nutella -> 1 c. à soupe = 15 g)
+    const m = baseMatch(x.n), f = m && allFoods().find((y) => y.n === m.n);
+    if (f && f.p && !(p && p <= 250)) { p = f.p; pl = f.pl; more = (f.more || []).slice(0, 2); }
+  }
+  if (x.pack && x.pack !== p && x.pack <= 1500) more.push([x.pack, "le paquet entier"]);
+  return { n, k: x.k, p, pl, more, brand: x.brand || "", ean: x.ean || "", src: "off" };
+}
+const offCache = new Map();
+let offTimer = 0, offCtl = null;
+// renvoie les produits trouvés (tableau), "loading" (réponse à venir : onMore() sera appelé) ou null (pas de recherche)
+function offSuggest(q, onMore) {
+  clearTimeout(offTimer);
+  if (offCtl) { offCtl.abort(); offCtl = null; }
+  const key = norm(q).trim();
+  if (offCache.has(key)) return offCache.get(key);
+  if (!aiOk() || typeof AI.offSearch !== "function" || key.replace(/[^a-z0-9]/g, "").length < 3 || navigator.onLine === false) return null;
+  offTimer = setTimeout(async () => {
+    const ctl = (offCtl = new AbortController());
+    let r = [];
+    try { r = await AI.offSearch(q, ctl.signal); } catch (e) { if (ctl.signal.aborted) return; }
+    if (offCtl !== ctl) return;
+    offCtl = null;
+    offCache.set(key, r.map(offFood));
+    if (offCache.size > 60) offCache.delete(offCache.keys().next().value);
+    onMore(key);
+  }, 450);
+  return "loading";
+}
+// recherche combinée : base locale d'abord, puis produits de marque
+function findFoods(q, n, onMore) {
+  const local = searchFoods(q, n);
+  const off = offSuggest(q, onMore);
+  const seen = new Set(local.map((f) => norm(f.n)));
+  return { local, off: Array.isArray(off) ? off.filter((f) => !seen.has(norm(f.n))).slice(0, 8) : [], loading: off === "loading" };
+}
+// lignes de suggestions (attr = data-attribut de la ligne) ; renvoie le html et la liste complète (index = data-attr)
+function suggHtml(r, attr, title) {
+  const row = (f, i) => `<div data-${attr}="${i}" role="button"><p class="sn">${esc(f.n)}${f.p ? `<small>${esc(f.pl)} = ${fmt(f.p)} g</small>` : f.src === "off" ? `<small>Produit de marque</small>` : ""}</p><span>${fmt(f.k)} kcal/100 g</span></div>`;
+  let h = title && r.local.length ? `<div class="sh">${title}</div>` : "";
+  h += r.local.map(row).join("");
+  if (r.off.length) h += `<div class="sh">Produits de marque · Open Food Facts</div>` + r.off.map((f, j) => row(f, r.local.length + j)).join("");
+  else if (r.loading) h += `<div class="sh ld">Recherche des produits de marque…</div>`;
+  return { h, all: r.local.concat(r.off) };
+}
+// produit de marque choisi : gardé dans « tes aliments » (retrouvé ensuite hors ligne, en tête de recherche)
+function keepFood(f) {
+  if (!f || f.src !== "off" || S.custom.some((x) => norm(x.n) === norm(f.n))) return;
+  S.custom.push({ n: f.n, k: f.k, p: f.p || 0, pl: f.pl || "1 portion", more: f.more || [], brand: f.brand || "", ean: f.ean || "", src: "off" });
+}
+
+/* ---- l'IA a nommé un aliment : on prend la valeur de la base quand c'est le même ---- */
+const BASE_STOP = new Set(["avec", "aux", "les", "des", "pour", "sans", "de", "du", "la", "le", "et", "au", "en", "a", "un", "une"]);
+const keyToks = (s) => toks(String(s).replace(/\([^)]*\)/g, " ")).filter((w) => !BASE_STOP.has(w));
+function baseMatch(n) {
+  const k = norm(n).trim();
+  const al = S.alias && S.alias[k];
+  if (al && Number.isFinite(al.k)) return { n: al.n, k: al.k, how: "memo" };
+  const nt = toks(n), main = keyToks(n);
+  if (!main.length) return null;
+  let best = null;
+  for (const f of allFoods()) {
+    if (norm(f.n) === k) return { n: f.n, k: f.k, how: "base" };
+    const fm = keyToks(f.n), ft = toks(f.n);
+    // mêmes mots principaux des deux côtés (« Pizza reine » = « Pizza reine (jambon, champignons) »)
+    if (fm.length && fm.every((w) => nt.includes(w)) && main.every((w) => ft.includes(w)) && (!best || fm.length > best.l)) best = { n: f.n, k: f.k, l: fm.length };
+  }
+  return best ? { n: best.n, k: best.k, how: "base" } : null;
+}
+function alignBase(items) {
+  for (const it of items) {
+    if (it.src === "etiquette" || it.src === "off") continue;
+    const m = baseMatch(it.n);
+    if (!m) continue;
+    it.k100 = m.k; it.src = m.how;
+    if (m.how === "memo") it.n = m.n.slice(0, 60);
+    else if (norm(m.n) !== norm(it.n)) it.ref = m.n.slice(0, 60);
+  }
+  return items;
 }
 function recentFoods(max = 8) {
   const seen = new Set(), out = [];
@@ -977,25 +1077,33 @@ $("manualToggle").onclick = () => {
 };
 let selected = null;
 function showSugg(list, title) {
+  const r = Array.isArray(list) ? { local: list, off: [], loading: false } : list;
   const box = $("sugg");
-  if (!list.length) { box.style.display = "none"; return; }
-  box.innerHTML = (title ? `<div class="small muted" style="pointer-events:none">${title}</div>` : "") +
-    list.map((f, i) => `<div data-i="${i}">${esc(f.n)}<span>${fmt(f.k)} kcal/100 g</span></div>`).join("");
-  box._list = list;
+  if (!r.local.length && !r.off.length && !r.loading) { box.style.display = "none"; box._list = []; return; }
+  const s = suggHtml(r, "i", title);
+  box.innerHTML = s.h;
+  box._list = s.all;
   box.style.display = "block";
+}
+// portions proposées : celle de l'aliment, ses autres portions, puis 100 g
+function portionChips(f) {
+  const seen = new Set(), chips = [];
+  const add = (g, t) => { if (!(g > 0) || seen.has(g)) return; seen.add(g); chips.push(`<button data-g="${g}">${t ? `${esc(t)} · ` : ""}${fmt(g)} g</button>`); };
+  if (f.p) add(f.p, f.pl || "1 portion");
+  for (const [g, t] of f.more || []) add(g, t);
+  add(100, "");
+  return chips.join("");
 }
 function selectFood(f) {
   selected = f;
   $("foodSearch").value = f.n;
   $("sugg").style.display = "none";
   $("customKcalWrap").style.display = "none";
-  const chips = [];
-  if (f.p) chips.push(`<button data-g="${f.p}">${esc(f.pl)} (${fmt(f.p)} g)</button>`);
-  chips.push(`<button data-g="100">100 g</button>`, `<button data-g="200">200 g</button>`);
-  $("portionChips").innerHTML = chips.join("");
-  if (!num($("grams").value) && f.p) $("grams").value = f.p;
-  $("grams").focus();
+  $("portionChips").innerHTML = portionChips(f);
+  $("foodSrc").innerHTML = f.src === "off" ? `<span class="src off">Open Food Facts</span> ${fmt(f.k)} kcal/100 g${f.ean ? ` · code ${esc(f.ean)}` : ""}` : "";
+  if (f.p) $("grams").value = f.p;
   updatePreview();
+  if (!f.p) $("grams").focus();
 }
 $("portionChips").addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-g]"); if (!b) return;
@@ -1006,12 +1114,17 @@ $("sugg").addEventListener("pointerdown", (ev) => {
   ev.preventDefault();
   selectFood($("sugg")._list[+it.dataset.i]);
 });
+function manualSugg() {
+  const q = $("foodSearch").value.trim();
+  const r = findFoods(q, 12, (key) => { if (norm($("foodSearch").value).trim() === key && document.activeElement === $("foodSearch") && $("sugg").style.display === "block") showSugg(findFoods(q, 12, () => {})); });
+  showSugg(r);
+  return r.local;
+}
 $("foodSearch").addEventListener("input", () => {
   selected = null;
-  $("portionChips").innerHTML = "";
+  $("portionChips").innerHTML = ""; $("foodSrc").innerHTML = "";
   const q = $("foodSearch").value.trim();
-  const res = searchFoods(q);
-  showSugg(res);
+  const res = manualSugg();
   const exact = res.find((f) => norm(f.n) === norm(q));
   if (exact) selected = exact;
   $("customKcalWrap").style.display = q.length >= 2 && !exact ? "block" : "none";
@@ -1040,10 +1153,11 @@ function updatePreview() {
 $("addFood").onclick = () => {
   const p = pending(); if (!p) return;
   if (p.isNew && !S.custom.some((f) => norm(f.n) === norm(p.n))) S.custom.push({ n: p.n, k: p.k100, p: 0 });
+  if (!p.isNew) keepFood(selected);
   day(cur, true).foods.push({ n: p.n, g: p.g, k100: p.k100, at: flowAt() || Date.now() });
   save();
   $("foodSearch").value = ""; $("grams").value = ""; $("customKcal").value = "";
-  $("customKcalWrap").style.display = "none"; $("portionChips").innerHTML = "";
+  $("customKcalWrap").style.display = "none"; $("portionChips").innerHTML = ""; $("foodSrc").innerHTML = "";
   selected = null; updatePreview();
   // la liste est au-dessus du formulaire : on compense pour que le formulaire ne bouge pas sous le doigt
   const y0 = $("addCard").getBoundingClientRect().top;
@@ -1051,6 +1165,88 @@ $("addFood").onclick = () => {
   window.scrollBy(0, $("addCard").getBoundingClientRect().top - y0);
   toast(`${p.n} ajouté`);
 };
+
+/* ---- scanner de code-barres -> produit exact (Open Food Facts) ---- */
+const SC = { on: false, stream: null, det: null, timer: 0, busy: false };
+const SCAN_FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
+const SCAN_LIB = "https://cdn.jsdelivr.net/npm/barcode-detector@3.0.8/dist/es/ponyfill.min.js";
+async function barcodeDetector() {
+  if (SC.det) return SC.det;
+  if ("BarcodeDetector" in window) {
+    try { const fm = await window.BarcodeDetector.getSupportedFormats(); if (fm.includes("ean_13")) return (SC.det = new window.BarcodeDetector({ formats: SCAN_FORMATS })); } catch (e) { /* lecteur intégré absent */ }
+  }
+  const m = await import(SCAN_LIB); // iPhone : lecteur ZXing (WebAssembly), chargé seulement au 1er scan
+  return (SC.det = new m.BarcodeDetector({ formats: SCAN_FORMATS }));
+}
+function stopScan() {
+  SC.on = false; clearTimeout(SC.timer);
+  if (SC.stream) { SC.stream.getTracks().forEach((t) => t.stop()); SC.stream = null; }
+}
+async function openScanner() {
+  if (RV) closeSheet();
+  openSheet("Scanner un produit");
+  setSheet(`<div class="scanv" id="scBox"><video id="scVid" playsinline muted autoplay></video><div class="sc-frame" aria-hidden="true"></div></div>
+    <p class="sc-msg" id="scMsg" aria-live="polite">J'ouvre la caméra…</p>
+    <div class="re"><input id="scEan" inputmode="numeric" placeholder="ou tape les chiffres du code-barres" maxlength="14" autocomplete="off"><button type="button" id="scGo">OK</button></div>`, "");
+  SC.on = true;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("no_cam");
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    if (!SC.on) { stream.getTracks().forEach((t) => t.stop()); return; }
+    SC.stream = stream;
+    const v = $("scVid"); v.srcObject = stream;
+    await v.play().catch(() => {});
+    $("scMsg").textContent = "Vise le code-barres du produit…";
+    const det = await barcodeDetector();
+    if (!SC.on) return;
+    const tick = async () => {
+      if (!SC.on) return;
+      try {
+        if (v.readyState >= 2) {
+          const codes = await det.detect(v);
+          const c = codes.map((x) => String(x.rawValue || "").replace(/\D/g, "")).find((x) => AI.eanOk(x) || AI.eanOk("0" + x));
+          if (c && SC.on) { if (navigator.vibrate) navigator.vibrate(60); scanFound(AI.eanOk(c) ? c : "0" + c); return; }
+        }
+      } catch (e) { /* image illisible : on réessaie */ }
+      SC.timer = setTimeout(tick, 180);
+    };
+    tick();
+  } catch (e) {
+    if (!SC.on) return;
+    stopScan();
+    $("scBox").style.display = "none";
+    $("scMsg").textContent = navigator.onLine === false ? "Hors ligne : le scanner a besoin d'internet. Tape le code, il sera cherché dès que possible." : "Caméra indisponible (autorise-la dans les réglages de Safari) : tape les chiffres sous le code-barres.";
+  }
+}
+async function scanFound(ean, typed) {
+  if (SC.busy) return;
+  stopScan();
+  ean = String(ean).replace(/\D/g, "");
+  if (!AI.eanOk(ean)) { $("scMsg").textContent = typed ? "Code incomplet ou mal tapé : vérifie les chiffres." : "Code mal lu, réessaie."; if (!typed) openScanner(); return; }
+  const mine = S.custom.find((f) => f.ean === ean);
+  let f = mine ? allFoods().find((x) => norm(x.n) === norm(mine.n)) : null;
+  if (!f) {
+    SC.busy = true;
+    $("scMsg").textContent = `Code ${ean} : je cherche le produit…`;
+    let p = null;
+    try { p = await AI.offProduct(ean); } catch (e) { p = null; }
+    SC.busy = false;
+    if (!$("sheet").classList.contains("on")) return;
+    f = p ? offFood(p) : null;
+  }
+  closeSheet();
+  openManual(false);
+  if (f) {
+    $("grams").value = "";
+    selectFood(f);
+    toast(`${f.n} trouvé`);
+  } else {
+    selected = null;
+    $("foodSearch").value = ""; $("foodSrc").innerHTML = `Code ${esc(ean)} inconnu d'Open Food Facts : tape le nom du produit et les kcal de l'étiquette.`;
+    $("foodSearch").focus();
+  }
+}
+$("scanBtn").onclick = () => { if (!aiOk()) return toast("Module indisponible, recharge l'app"); openScanner(); };
 
 /* ================= PLAT EN PHOTO (IA) ================= */
 const aiOk = () => typeof window.AI === "object" && window.AI !== null;
@@ -1077,6 +1273,7 @@ function openSheet(title) {
 }
 function closeSheet() {
   stopTimer();
+  stopScan();
   if (SH.ctrl) { const c = SH.ctrl; SH.ctrl = null; c.abort(); }
   if (RV && RV.urls) { const us = RV.urls; setTimeout(() => us.forEach((u) => URL.revokeObjectURL(u)), 500); }
   RV = null; SH.locked = false;
@@ -1186,6 +1383,9 @@ async function analyse(hint) {
     rv.items = ((res && res.items) || [])
       .filter((it) => it && Number(it.g) > 0 && Number.isFinite(Number(it.k100)))
       .map((it) => srcOf({ n: String(it.n || "Aliment"), g: Number(it.g), k100: Number(it.k100) }, it));
+    alignBase(rv.items);
+    rv.items.forEach((it) => { it.ai = it.n; });
+    rv.swap = -1;
     rv.factor = 1;
     rv.conf = res && CONF_TXT[res.confidence] ? res.confidence : null;
     rv.note = (res && res.note) || "";
@@ -1245,10 +1445,10 @@ function showError(e, had) {
 /* -- vérification -- */
 const gTxt = (g) => String(Math.round(g * 10) / 10).replace(".", ",");
 // origine des kcal/100 g : "etiquette" (lue sur l'emballage) ou "off" (Open Food Facts) + produit trouvé
-const SRC_TXT = { etiquette: "Étiquette", off: "Open Food Facts" };
+const SRC_TXT = { etiquette: "Étiquette", off: "Open Food Facts", base: "Base d'aliments", memo: "Ta correction" };
 function srcOf(dst, it) {
   if (it && SRC_TXT[it.src]) dst.src = it.src;
-  if (it && it.src === "off" && it.ref) dst.ref = String(it.ref).slice(0, 60);
+  if (it && SRC_TXT[it.src] && it.ref) dst.ref = String(it.ref).slice(0, 60);
   return dst;
 }
 const srcHtml = (it) => (SRC_TXT[it.src] ? `<span class="src ${it.src}">${SRC_TXT[it.src]}</span>${it.ref ? ` ${esc(it.ref)}` : ""}` : "");
@@ -1287,13 +1487,14 @@ function fitName() {
 function renderRvItems() {
   const f = RV.factor;
   $("rvN").textContent = `(${RV.items.length})`;
-  $("rvList").innerHTML = RV.items.map((it, i) => `
+  $("rvList").innerHTML = (RV.items.length ? `<div class="ing-tip">Touche un aliment pour choisir le bon dans la base (marques, pizzas…).</div>` : "") + RV.items.map((it, i) => `
     <div class="ing-r">
-      <div class="in">${esc(it.n)}<small>${fmt(it.k100)} kcal/100 g</small>${it.src ? `<small>${srcHtml(it)}</small>` : ""}</div>
+      <div class="in" data-swap="${i}" role="button" aria-expanded="${RV.swap === i}">${esc(it.n)} <span class="chg" aria-hidden="true">›</span><small>${fmt(it.k100)} kcal/100 g</small>${it.src ? `<small>${srcHtml(it)}</small>` : ""}</div>
       <input inputmode="decimal" data-gi="${i}" value="${gTxt(it.g * f)}" aria-label="Grammes : ${esc(it.n)}"><span class="gu">g</span>
       <b class="ik"><span data-ki="${i}"></span><small>kcal</small></b>
       <button type="button" data-rm="${i}" aria-label="Retirer ${esc(it.n)}">✕</button>
-    </div>`).join("") || `<div class="empty">Aucun ingrédient : ajoute-en un ci-dessous.</div>`;
+    </div>${RV.swap === i ? `<div class="swap search"><input id="rvSwap" value="${esc(it.n)}" placeholder="Cherche le bon aliment ou produit" autocomplete="off" autocorrect="off"><div class="sugg inline" id="rvSwapSugg"></div></div>` : ""}`).join("") || `<div class="empty">Aucun ingrédient : ajoute-en un ci-dessous.</div>`;
+  if (RV.swap >= 0 && $("rvSwap")) { swapSuggest(); const s = $("rvSwap"); s.focus(); s.select(); }
   $("rvSeg").querySelectorAll("button").forEach((b) => b.classList.toggle("on", +b.dataset.f === f));
   updRvTotal();
 }
@@ -1309,10 +1510,32 @@ function updRvTotal() {
 }
 function rvSuggest() {
   const q = $("rvAdd").value.trim();
-  const list = q ? searchFoods(q, 8) : [];
   const box = $("rvSugg");
-  box._list = list;
-  box.innerHTML = list.map((f, i) => `<div data-sg="${i}" role="button">${esc(f.n)}<span>${fmt(f.k)} kcal/100 g</span></div>`).join("");
+  const r = q ? findFoods(q, 8, (key) => { if ($("rvAdd") && norm($("rvAdd").value).trim() === key) rvSuggest(); }) : { local: [], off: [], loading: false };
+  const s = suggHtml(r, "sg");
+  box._list = s.all;
+  box.innerHTML = s.h;
+}
+function swapSuggest() {
+  const inp = $("rvSwap"); if (!inp) return;
+  const q = inp.value.trim();
+  const box = $("rvSwapSugg");
+  const r = q ? findFoods(q, 8, (key) => { if ($("rvSwap") && norm($("rvSwap").value).trim() === key) swapSuggest(); }) : { local: [], off: [], loading: false };
+  const s = suggHtml(r, "sw");
+  box._list = s.all;
+  box.innerHTML = s.h || (q.length >= 2 ? `<div class="sh">Rien trouvé : essaie un autre mot (marque, type…)</div>` : "");
+}
+// l'utilisateur remplace un aliment de l'IA par le bon : retenu pour les prochaines analyses
+function swapFood(i, f) {
+  const it = RV.items[i]; if (!it || !f) return;
+  const from = it.ai || it.n;
+  it.n = f.n.slice(0, 60); it.k100 = f.k; it.src = f.src === "off" ? "off" : "base"; it.ref = f.src === "off" ? (f.brand || "") : "";
+  if (!it.ref) delete it.ref;
+  keepFood(f);
+  if (norm(from) !== norm(f.n)) { S.alias[norm(from).trim()] = { n: f.n.slice(0, 60), k: f.k }; toast(`« ${from} » sera reconnu comme « ${f.n} »`); }
+  save();
+  RV.swap = -1;
+  renderRvItems();
 }
 async function rvSubmit() {
   const items = rvFinalItems(); if (!items.length) return;
@@ -1765,10 +1988,16 @@ $("sheet").addEventListener("click", (ev) => {
   const sg = ev.target.closest("[data-sg]");
   if (sg) {
     const f = $("rvSugg")._list[+sg.dataset.sg]; if (!f) return;
-    RV.items.push({ n: f.n, g: (f.p || 100) / RV.factor, k100: f.k });
-    $("rvAdd").value = ""; rvSuggest(); renderRvItems();
+    keepFood(f);
+    RV.items.push(srcOf({ n: f.n, g: (f.p || 100) / RV.factor, k100: f.k }, { src: f.src === "off" ? "off" : "base", ref: f.src === "off" ? f.brand : "" }));
+    $("rvAdd").value = ""; rvSuggest(); renderRvItems(); save();
     return;
   }
+  const sw = ev.target.closest("[data-sw]");
+  if (sw) { swapFood(RV.swap, $("rvSwapSugg")._list[+sw.dataset.sw]); return; }
+  const si = ev.target.closest("[data-swap]");
+  if (si && RV) { const i = +si.dataset.swap; RV.swap = RV.swap === i ? -1 : i; renderRvItems(); return; }
+  if (ev.target.closest("#scGo")) { const v = $("scEan").value.replace(/\D/g, ""); if (v) scanFound(v, true); return; }
   const b = ev.target.closest("button"); if (!b) return;
   if (b.dataset.f) { RV.factor = +b.dataset.f; renderRvItems(); return; }
   if (b.dataset.bud) { RV.budget = +b.dataset.bud; $("pdBudget").value = RV.budget; updPredGo(); return; }
@@ -1804,6 +2033,7 @@ $("sheet").addEventListener("input", (ev) => {
     RV.name = t.value; fitName();
   }
   else if (t.id === "rvAdd") rvSuggest();
+  else if (t.id === "rvSwap") swapSuggest();
   else if (t.id === "prHint") RV.hint = t.value;
   else if (t.id === "dsText") $("dsGo").disabled = t.value.trim().length < 3;
   else if (t.id === "pdText") {
@@ -1822,6 +2052,8 @@ $("sheet").addEventListener("input", (ev) => {
 $("sheet").addEventListener("keydown", (ev) => {
   if (ev.key !== "Enter") return;
   if (ev.target.id === "rvHint") { ev.preventDefault(); analyse(ev.target.value.trim()); }
+  else if (ev.target.id === "scEan") { ev.preventDefault(); const v = ev.target.value.replace(/\D/g, ""); if (v) scanFound(v, true); }
+  else if (ev.target.id === "rvSwap") { ev.preventDefault(); const l = $("rvSwapSugg")._list || []; if (l.length) swapFood(RV.swap, l[0]); }
   else if (ev.target.id === "pdBudget") { ev.preventDefault(); predGo(); }
   else if (ev.target.id === "rvName" || ev.target.id === "pdK" || ev.target.id === "rcFit" || ev.target.dataset.gi != null) { ev.preventDefault(); ev.target.blur(); }
 });

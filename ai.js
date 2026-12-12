@@ -395,6 +395,43 @@
     return null;
   }
   const STOP = new Set(["avec", "aux", "les", "des", "pour", "sans", "and", "the"]);
+
+  /* ---------- recherche manuelle de produits (saisie « aliment par aliment », scan du code-barres) ---------- */
+  const OFF_FULL = OFF_FIELDS + ",serving_quantity,product_quantity,unique_scans_n";
+  const brandOf = (p) => { const b = offBrands(p).split(",")[0].trim(); return b ? clip(b.charAt(0).toUpperCase() + b.slice(1), 30) : ""; };
+  const grams = (v) => { const g = toNum(v); return Number.isFinite(g) && g >= 1 && g <= 3000 ? Math.round(g * 10) / 10 : 0; };
+  function offItem(p) {
+    const k = offKcal(p), n = offName(p);
+    if (!k || !n) return null;
+    return { n, brand: brandOf(p), k, serving: grams(p.serving_quantity), pack: grams(p.product_quantity), ean: String(p.code || ""), scans: Number(p.unique_scans_n) || 0 };
+  }
+  // produits de marque correspondant à une recherche : les plus scannés d'abord, doublons fusionnés
+  async function offSearch(q, signal) {
+    q = clip(q, 80);
+    const qw = words(q);
+    if (!qw.length) return [];
+    const j = await getJson(`https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=40&langs=fr&fields=${OFF_FULL}`, signal, 8000);
+    const best = new Map();
+    for (const p of j && Array.isArray(j.hits) ? j.hits : []) {
+      const it = offItem(p);
+      if (!it) continue;
+      const hay = normTxt(`${it.n} ${offBrands(p)}`);
+      it.hit = qw.filter((w) => hay.includes(w)).length;
+      if (!it.hit) continue;
+      const key = `${normTxt(it.n)}|${normTxt(it.brand)}`;
+      const o = best.get(key);
+      if (!o || it.scans > o.scans) best.set(key, { ...it, serving: it.serving || (o && o.serving) || 0, pack: it.pack || (o && o.pack) || 0 });
+    }
+    return [...best.values()].sort((a, b) => b.hit - a.hit || b.scans - a.scans).slice(0, 8).map(({ hit, scans, ...x }) => x);
+  }
+  // produit d'après son code-barres (null : inconnu ou sans calories)
+  async function offProduct(ean, signal) {
+    ean = String(ean || "").replace(/\D/g, "");
+    if (!eanOk(ean)) return null;
+    const j = await getJson(`https://world.openfoodfacts.org/api/v2/product/${ean}.json?fields=${OFF_FULL}`, signal, 8000);
+    const it = j && j.status === 1 && j.product ? offItem(j.product) : null;
+    return it ? { ...it, ean } : null;
+  }
   // remplace les kcal estimées des produits emballés reconnus par les vraies valeurs (sauf si lues sur l'étiquette)
   async function enrich(res, signal) {
     const todo = res.items.filter((it) => it.src !== "etiquette" && (it.ean || it.brand));
@@ -486,6 +523,8 @@
   const RULES = `Règles :
 - "g" : poids en grammes de ce qui est réellement mangé, CUIT / tel que servi (sans os, noyaux, coquille ni emballage).
 - "k100" : kcal pour 100 g de l'aliment tel que servi, valeurs moyennes de la table Ciqual (Anses). Repères : riz blanc cuit 130, pâtes cuites 140, pomme de terre vapeur 85, frites 290, pain 270, blanc de poulet cuit 165, steak haché 15 % cuit 230, saumon cuit 200, œuf 145, légumes verts cuits 25 à 35, huile 900, beurre 745, mayonnaise 680, crème fraîche 300, emmental râpé 380, sucre 400.
+- Plats composés courants : chiffre-les en UNE ligne avec ces k100 moyens plutôt que de les décomposer : pizza margherita 240, reine 220, 4 fromages 275, chorizo/pepperoni 265, savoyarde 260, végétarienne 200, surgelée 235 ; kebab sandwich 230 (≈ 400 g) ; tacos français 240 (M ≈ 450 g) ; burger de restaurant 250 (≈ 300 g) ; lasagnes 150 ; quiche 270 ; croque-monsieur 250 ; sushi/maki 150 (≈ 25 g la pièce).
+- Enseignes : nomme le produit exact s'il est reconnaissable (« Big Mac », « Chicken McNuggets », « Whopper ») avec "brand" = l'enseigne. Repères : Big Mac 230 (219 g), cheeseburger 255 (118 g), 6 nuggets 245 (100 g), frites moyennes 300 (114 g), Whopper 220 (290 g).
 - Calories cachées : ajoute une ligne séparée « Huile (cuisson) » ou « Beurre (cuisson) » dès qu'un aliment est poêlé, sauté, rôti, grillé à la poêle, mijoté ou brillant de gras (souvent 5 à 15 g pour une portion), et une ligne pour toute sauce, vinaigrette, fromage râpé ou garniture probable. Exception : un aliment frit ou pané-frit a déjà sa friture dans son k100 (ex. frites 290, poulet frit 250) : ne la compte pas deux fois.
 - Regroupe les petits éléments semblables et omets ce qui fait moins de 5 kcal (herbes, épices, décoration). Entre 1 et 8 aliments.
 - Noms d'aliments en français, courts (40 caractères max), majuscule initiale, avec le mode de cuisson si utile (« Riz blanc cuit », « Escalope panée frite »). « (cuisson) » est réservé à la matière grasse de cuisson.
@@ -509,7 +548,8 @@ Réponds uniquement avec un objet JSON de cette forme : ${SHAPE}`;
 Repères d'échelle : assiette plate ≈ 26 cm de diamètre (assiette creuse ≈ 22 cm, bol ≈ 15 cm), fourchette ≈ 19 cm, cuillère à soupe ≈ 15 ml, verre ≈ 20 à 25 cl, main adulte ≈ 18 cm. Juge le volume (surface ET épaisseur), pas seulement la surface.
 Repères de poids : 1 cuillère à soupe d'huile = 10 g ; 1 noix de beurre = 10 g ; un quart d'assiette de riz ou de pâtes sur 2 cm d'épaisseur ≈ 150 g cuits ; un blanc de poulet ≈ 130 g cuit ; un steak haché = 100 à 125 g.
 N'oublie rien de visible : pain, boisson, sauce, dessert, accompagnement sur une assiette à côté.
-Plat à partager (plat familial, pizza entière) : compte UNE portion individuelle et signale-le dans "note". Tout texte lisible (marque, nom du produit, poids net, tableau nutritionnel, code-barres) prime sur l'estimation visuelle.
+Pizza : une pizza ronde de pizzeria ou surgelée (jusqu'à 33 cm) est mangée par UNE personne : compte-la ENTIÈRE (≈ 350 g pour 26 cm, 450 g pour 30 cm, 530 g pour 33 cm ; pâte fine ≈ 25 % de moins), sauf s'il manque des parts ou si l'utilisateur précise. 1 part = 1/8 d'une pizza de 30 cm ≈ 55 g. Chiffre-la en UNE ligne (« Pizza 4 fromages ») avec son k100 moyen, sans la décomposer en pâte / fromage / garniture.
+Plat familial à partager (grand plat, moule, grande pizza familiale de 40 cm et plus) : compte UNE portion individuelle et signale-le dans "note". Tout texte lisible (marque, nom du produit, poids net, tableau nutritionnel, code-barres) prime sur l'estimation visuelle.
 Si la photo ne montre ni nourriture ni boisson : "food": false, "items": [] et explique pourquoi dans "note".
 ${RULES}${hintBlock(hint)}`;
   }
@@ -962,6 +1002,9 @@ Réponds uniquement avec un objet JSON {"plats": [...]}.`;
     analyzePhoto,
     analyzeText,
     suggestRecipes,
+    offSearch,
+    offProduct,
+    eanOk,
     // outils internes exposés pour les tests (ne pas utiliser dans l'app)
     _t: { CFG, extractJson, sanitize, apiError, retryAfter, exifOrientation, buildBody, photoPrompt, textPrompt, photoDataUrl, autoOrients, applyOrientation, recipePrompt, sanitizeRecipes },
   };

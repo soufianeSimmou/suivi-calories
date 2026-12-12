@@ -2,7 +2,7 @@
 
 /* ---------- stockage ---------- */
 // version affichée en bas du Profil : la même que VERSION dans sw.js
-const APP_VERSION = "v14";
+const APP_VERSION = "v15";
 const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
@@ -2452,7 +2452,7 @@ $("aiTest").onclick = async () => {
   let r;
   try { r = await AI.testKey(); } catch (e) { r = { ok: false, error: (e && e.message) || "Test impossible." }; }
   b.disabled = false; b.textContent = "Tester";
-  if (r && r.ok) aiStatus(`✓ Ça marche${AI.isDemo() ? " (mode démo)" : ""}.`, "ok");
+  if (r && r.ok) aiStatus(r.results ? r.results.map((x) => `${x.ok ? "✓" : "✗"} ${x.name}${x.ok ? " : ça marche" : " : " + x.error}`).join(" · ") : `✓ Ça marche${AI.isDemo() ? " (mode démo)" : ""}.`, "ok");
   else aiStatus(`✕ ${(r && r.error) || "La clé ne fonctionne pas."}`, "bad");
 };
 

@@ -6,7 +6,11 @@ Web app iPhone (PWA) pour suivre un régime : aliments en grammes → calories, 
 - Installation iPhone : ouvrir le lien dans **Safari** → bouton Partager → **Sur l'écran d'accueil**.
 - Après une modification du code, augmenter `VERSION` dans `sw.js` et `APP_VERSION` dans `app.js` (affichée en bas du Profil).
 
-## Plat en photo (IA Groq)
+## Plat en photo (IA Gemini, Groq en secours)
+
+- **Modèles** : Google Gemini (offre gratuite, clé intégrée dans `ai.js`, brouillée) — `gemini-3.8-flash` (15 s max, souvent saturé)
+  puis `gemini-3.6-flash` ; Groq (`qwen/qwen3.8-27b`) en dernier secours si une clé Groq est enregistrée dans Profil.
+  Appel par l'API compatible OpenAI de Gemini (`generativelanguage.googleapis.com/v1beta/openai`), CORS autorisé.
 
 Sur l'écran **Jour**, « Photo du plat » ouvre l'appareil photo ; l'IA reconnaît le plat, ses ingrédients (grammes, kcal)
 et l'app l'ajoute comme **une seule ligne** (miniature + nom + total kcal, détail dépliable).

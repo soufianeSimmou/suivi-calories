@@ -797,16 +797,14 @@ body.flow-meal .fab{display:none!important}
     <div id="burnBody"></div>
   </div>
   <div class="card" id="aiCard">
-    <h2>IA photo (Groq)</h2>
-    <p class="small muted" style="margin-top:0">Prends ton plat en photo : l'IA reconnaît les aliments et estime les calories. Il te faut une clé API Groq personnelle.</p>
-    <div class="field"><label for="aiKey">Clé API Groq</label>
+    <h2>IA photo</h2>
+    <p class="small muted" style="margin-top:0">Prends ton plat en photo : l'IA reconnaît les aliments et estime les calories. <b>Google Gemini est déjà intégré</b>, rien à régler. Groq sert de secours si Gemini est saturé.</p>
+    <div class="field"><label for="aiKey">Clé Groq (secours, facultatif)</label>
       <div class="pw"><input id="aiKey" type="password" placeholder="gsk_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button id="aiShow" type="button">Afficher</button></div>
     </div>
     <div class="row"><button class="primary" id="aiSave">Enregistrer</button><button id="aiTest">Tester</button></div>
     <div class="status" id="aiStatus" style="display:none"></div>
-    <p class="help">🔒 La clé reste sur ce téléphone : elle n'est envoyée qu'à Groq et n'est <b>pas incluse dans l'export</b>.<br>
-      Pas encore de clé ? <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Crée-la sur console.groq.com</a> puis colle-la ici.
-      Pour essayer sans clé, tape <b>demo</b>.</p>
+    <p class="help">🔒 La clé Groq reste sur ce téléphone et n'est <b>pas incluse dans l'export</b>. « Tester » vérifie Gemini et Groq.</p>
   </div>
   <div class="card">
     <h2>Sauvegarde</h2>

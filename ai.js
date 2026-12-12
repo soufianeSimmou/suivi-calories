@@ -10,6 +10,13 @@
   const API = "https://api.groq.com/openai/v1";
   const DEFAULT_MODEL = "qwen/qwen3.8-27b"; // seul modèle Groq avec vision (déc. 2026)
   const RECIPE_MODEL = "openai/gpt-oss-120b"; // recettes (texte seul) : plus fort en cuisine, quota séparé
+  // Gemini (Google, offre gratuite) : plus précis sur les photos de repas -> utilisé en premier, Groq en secours
+  const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta/openai";
+  const GEMINI_MODEL = "gemini-3.8-flash";
+  // 3.8 est parfois saturé (lent) : délai max, puis 3.6 (rapide), puis Groq
+  const GEMINI_MODELS = [["gemini-3.8-flash", 15000], ["gemini-3.6-flash", 25000]];
+  // clé Gemini intégrée (app privée, offre gratuite sans facturation) : brouillée pour ne pas être lue telle quelle
+  const BUILTIN_GKEY = (() => { try { return atob(["d0lnU0ZpREdG","ZElMVkV4S3Nu","TkdDMXE5SDhZ","eHY0SnlWbm5J","WElzZUE1V0s2","TlI4YkEuUUE="].join("")).split("").reverse().join(""); } catch (e) { return ""; } })();
   // délais : 60 s par analyse, 15 s pour le test de clé (dans CFG pour les tests)
   const MAX_SIDE = 1280; // côté max de la photo envoyée (px) — Groq compte 2 048 tokens par image
   const JPEG_Q = 0.82;
@@ -18,7 +25,7 @@
   // effort "none" : ~1,5 s et ~270 tokens de sortie par photo. L'offre gratuite Groq limite la SORTIE à
   // 1 000 tokens/minute (OTPM) : avec "low" (~1 000 tokens dont ~700 de réflexion) une 2e analyse dans la
   // minute serait refusée. Le champ "analyse" du JSON sert de courte réflexion à la place.
-  const CFG = { effort: "none", maxTokensNone: 640, maxTokens: 2500, recipeTokens: 4000, retryWaitMax: 25, timeoutMs: 60000, testTimeoutMs: 15000 };
+  const CFG = { geminiEffort: "low", geminiTokens: 8192, effort: "none", maxTokensNone: 640, maxTokens: 2500, recipeTokens: 4000, retryWaitMax: 25, timeoutMs: 60000, testTimeoutMs: 15000 };
 
   /* ---------- petits utilitaires ---------- */
   const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
@@ -67,23 +74,56 @@
   const cleanModel = (m) => String(m == null ? "" : m).trim();
   const isDemoKey = (k) => k.toLowerCase() === "demo";
 
+  // key = clé Groq (gsk_…), gkey = clé Gemini (AIza…) ; une clé collée dans le mauvais champ est rangée au bon endroit
   function getSettings() {
     const o = readStore();
-    return { key: cleanKey(o.key), model: DEFAULT_MODEL }; // modèle fixé dans le code, pas réglable
+    let key = cleanKey(o.key), gkey = cleanKey(o.gkey);
+    if (/^(AIza|AQ.)/.test(key) && !gkey) { gkey = key; key = ""; }
+    if (!gkey) gkey = BUILTIN_GKEY; // rien à saisir : la clé intégrée sert par défaut
+    return { key, gkey, model: DEFAULT_MODEL }; // modèles fixés dans le code, pas réglables
   }
-  // model vide/absent => modèle par défaut ; key absente => clé actuelle conservée
+  // clé absente (undefined) => clé actuelle conservée
   function setSettings(s) {
     s = isObj(s) ? s : {};
-    const key = s.key === undefined ? cleanKey(readStore().key) : cleanKey(s.key);
-    let model = cleanModel(s.model);
-    if (model === DEFAULT_MODEL) model = ""; // suit le défaut s'il change un jour
-    try { localStorage.setItem(STORE, JSON.stringify({ key, model })); } catch (e) {}
+    const o = readStore();
+    let key = s.key === undefined ? cleanKey(o.key) : cleanKey(s.key);
+    let gkey = s.gkey === undefined ? cleanKey(o.gkey) : cleanKey(s.gkey);
+    if (/^(AIza|AQ.)/.test(key)) { if (!gkey || s.gkey === undefined) gkey = key; key = s.key === undefined ? "" : /^(AIza|AQ.)/.test(cleanKey(o.key)) ? "" : cleanKey(o.key); }
+    if (/^gsk_/.test(gkey)) { key = gkey; gkey = ""; }
+    try { localStorage.setItem(STORE, JSON.stringify({ key, gkey })); } catch (e) {}
     return getSettings();
   }
-  const hasKey = () => !!getSettings().key;
-  const isDemo = () => isDemoKey(getSettings().key);
+  const hasKey = () => { const s = getSettings(); return !!(s.key || s.gkey); };
+  const isDemo = () => { const s = getSettings(); return isDemoKey(s.gkey || s.key); };
+  // fournisseurs à essayer, dans l'ordre : Gemini (si clé) puis Groq (si clé)
+  function chain(st, groqModel) {
+    const c = [];
+    if (st.gkey) for (const [model, ms] of GEMINI_MODELS) c.push({ prov: "gemini", name: "Gemini", api: GEMINI_API, key: st.gkey, model, ms });
+    if (st.key) c.push({ prov: "groq", name: "Groq", api: API, key: st.key, model: groqModel || st.model });
+    return c;
+  }
+  // essaie chaque fournisseur ; passe au suivant si le premier échoue (quota, panne, clé refusée…)
+  async function run(st, content, dl, extra, groqModel) {
+    const c = chain(st, groqModel);
+    let last = null;
+    for (let i = 0; i < c.length; i++) {
+      // délai propre à ce modèle (sauf le dernier, qui a tout le temps restant)
+      const sub = c[i].ms && i < c.length - 1 ? deadline(dl.signal, Math.min(c[i].ms, dl.left())) : null;
+      try {
+        const r = await complete(c[i], content, sub || dl, extra);
+        r.model = c[i].model; r.prov = c[i].prov;
+        if (last) r.fallback = last.message;
+        return r;
+      } catch (e0) {
+        const e = sub ? sub.error(e0) : e0;
+        if ((dl.signal && dl.signal.aborted) || (e && e.name === "AbortError") || i === c.length - 1 || dl.left() < 10000) throw e;
+        last = e;
+      } finally { if (sub) sub.done(); }
+    }
+    throw last || fail(NO_KEY, { code: "no_key" });
+  }
 
-  const NO_KEY = "Aucune clé API Groq enregistrée. Ajoute-la dans Profil → IA photo (clé gratuite sur console.groq.com/keys).";
+  const NO_KEY = "Aucune clé IA enregistrée. Ajoute ta clé Gemini (gratuite sur aistudio.google.com/apikey) dans Profil → IA photo.";
 
   /* ---------- délai + annulation ---------- */
   // combine le signal de l'appelant et un délai maximal
@@ -103,7 +143,7 @@
       error(e) {
         if (outer && outer.aborted) return abortError();
         if (e && e.isAI) return e;
-        if (timedOut) return fail(`Groq n'a pas répondu à temps (plus de ${Math.round(ms / 1000)} s). Réessaie, idéalement avec une meilleure connexion.`, { code: "timeout" });
+        if (timedOut) return fail(`L'IA n'a pas répondu à temps (plus de ${Math.round(ms / 1000)} s). Réessaie, idéalement avec une meilleure connexion.`, { code: "timeout" });
         if (e && e.name === "AbortError") return abortError();
         return fail("Erreur inattendue pendant l'analyse" + (e && e.message ? " : " + e.message : "."), { code: "unexpected" });
       },
@@ -117,7 +157,7 @@
   function netError(e) {
     if (e && e.name === "AbortError") return e;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return fail("Pas de connexion internet. Vérifie le réseau puis réessaie.", { code: "offline" });
-    return fail("Impossible de joindre Groq (problème de réseau). Vérifie ta connexion puis réessaie.", { code: "network" });
+    return fail("Impossible de joindre l'IA (problème de réseau). Vérifie ta connexion puis réessaie.", { code: "network" });
   }
   async function net(url, init) {
     try {
@@ -143,7 +183,8 @@
   const fmtWait = (s) => (s <= 90 ? `${Math.max(1, Math.ceil(s))} s` : `${Math.ceil(s / 60)} min`);
 
   // -> { error, wait, daily, param, failed }
-  function apiError(status, text, model) {
+  function apiError(status, text, model, prov) {
+    if (prov === "gemini") return geminiError(status, text, model);
     let j = null;
     try { j = JSON.parse(text); } catch (e) {}
     const er = isObj(j) ? (isObj(j.error) ? j.error : j) : {};
@@ -180,6 +221,36 @@
       info.error = E("Groq n'a pas pu lire cette photo. Réessaie avec une autre photo (JPEG ou PNG).", "bad_image");
     else
       info.error = E("Groq a refusé la demande" + (raw ? ` (${clip(raw, 140)})` : ` (erreur ${status})`) + ".", "api_" + status);
+    return info;
+  }
+  // erreurs de Gemini (format { error: { code, message, status } }, parfois dans un tableau)
+  function geminiError(status, text, model) {
+    let j = null;
+    try { j = JSON.parse(text); } catch (e) {}
+    if (Array.isArray(j)) j = j[0];
+    const er = isObj(j) && isObj(j.error) ? j.error : {};
+    const raw = String(er.message || text || "").slice(0, 400);
+    const st = String(er.status || "");
+    const info = { wait: null, daily: false, param: null, failed: null };
+    const m = /retry in\s+([\d.]+)s/i.exec(raw) || /"retryDelay":\s*"(\d+)s"/.exec(text);
+    if (m) info.wait = parseFloat(m[1]);
+    info.daily = /per ?day|PerDay|daily/i.test(text);
+    const E = (msg, c) => fail(msg, { status, code: c, detail: raw });
+    if (/api key not valid|API_KEY_INVALID|invalid api key/i.test(text) || status === 401)
+      info.error = E("Clé Gemini refusée. Vérifie-la dans Profil (elle commence par « AIza » ou « AQ. ») ou crées-en une sur aistudio.google.com/apikey.", "invalid_key");
+    else if (status === 403 || st === "PERMISSION_DENIED")
+      info.error = E("Gemini refuse l'accès avec cette clé (API non activée ou pays non pris en charge).", "forbidden");
+    else if (status === 404 || st === "NOT_FOUND")
+      info.error = E(`Le modèle IA « ${model} » n'est plus disponible chez Gemini : l'app doit être mise à jour.`, "model_not_found");
+    else if (status === 429 || st === "RESOURCE_EXHAUSTED") {
+      if (info.daily || info.wait == null) info.error = E("Limite gratuite de Gemini atteinte pour le moment. Réessaie plus tard.", "quota_day");
+      else info.error = E(`Trop de demandes envoyées à Gemini. Patiente ${fmtWait(info.wait)} puis réessaie.`, "rate_limit");
+    } else if (status >= 500)
+      info.error = E("Gemini est momentanément surchargé ou indisponible. Réessaie dans un instant.", "server");
+    else if (status === 400 && (info.param = paramOf(raw)))
+      info.error = E(`Gemini a refusé un réglage de la demande (${clip(raw, 140)}).`, "bad_param");
+    else
+      info.error = E("Gemini a refusé la demande" + (raw ? ` (${clip(raw, 140)})` : ` (erreur ${status})`) + ".", "api_" + status);
     return info;
   }
   // paramètre optionnel refusé par le modèle -> on pourra s'en passer
@@ -219,6 +290,7 @@
 
   // paramètres de raisonnement selon la famille de modèle (Groq)
   function reasoningParams(model, effort) {
+    if (/gemini/i.test(model)) return { reasoning_effort: CFG.geminiEffort };
     if (/qwen3/i.test(model)) return { reasoning_effort: effort, reasoning_format: "hidden" };
     if (/gpt-oss/i.test(model)) return { reasoning_effort: "low", include_reasoning: false };
     return {};
@@ -226,7 +298,10 @@
 
   function buildBody(model, content, f) {
     const b = { model, messages: [{ role: "user", content }] };
-    if (f.sampling) {
+    if (f.sampling && /gemini/i.test(model)) {
+      // Gemini 3 : température par défaut recommandée ; la réflexion compte dans les tokens de sortie
+      b.max_completion_tokens = Math.max(f.maxTok || 0, CFG.geminiTokens);
+    } else if (f.sampling) {
       // sans réflexion : réponse courte et stable ; avec : 0,6 (Groq déconseille < 0,5 en mode réflexion)
       b.temperature = f.effort === "none" ? 0.3 : 0.6;
       // Groq réserve ~max_completion_tokens sur la limite de sortie par minute (1 000 en gratuit) :
@@ -246,7 +321,7 @@
     const f = { json: true, schema: true, reasoning: true, sampling: true, effort: CFG.effort, ...(extra || {}) };
     let waitedMs = 0, rateRetries = 0, serverRetries = 0, failedTries = 0;
     for (let attempt = 1; attempt <= 6; attempt++) {
-      const res = await net(API + "/chat/completions", {
+      const res = await net((st.api || API) + "/chat/completions", {
         method: "POST",
         headers: { Authorization: "Bearer " + st.key, "Content-Type": "application/json" },
         body: JSON.stringify(buildBody(st.model, content, f)),
@@ -267,7 +342,7 @@
         }
         return { json, usage: (j && j.usage) || null };
       }
-      const info = apiError(res.status, text, st.model);
+      const info = apiError(res.status, text, st.model, st.prov);
       // sortie JSON refusée par Groq : on tente de lire ce que le modèle a produit
       if (info.failed) {
         const json = extractJson(info.failed);
@@ -282,7 +357,7 @@
       }
       // limite par minute courte (2 attentes max) ou panne passagère (1 nouvelle tentative)
       const rate = res.status === 429 && !info.daily && info.wait != null && rateRetries < 2;
-      const server = (res.status === 498 || res.status >= 500) && serverRetries < 1;
+      const server = (res.status === 498 || res.status >= 500) && serverRetries < 1 && st.prov !== "gemini";
       const ms = rate ? info.wait * 1000 + 500 : 2000;
       if ((rate || server) && waitedMs + ms <= CFG.retryWaitMax * 1000 && dl.left() > ms + 15000) {
         if (rate) rateRetries++; else serverRetries++;
@@ -292,7 +367,7 @@
       }
       throw info.error;
     }
-    throw fail("Groq a refusé la demande. Réessaie plus tard.", { code: "api" });
+    throw fail(`${st.name || "Groq"} a refusé la demande. Réessaie plus tard.`, { code: "api" });
   }
 
   /* ---------- lecture robuste du JSON renvoyé ---------- */
@@ -801,11 +876,11 @@ ${RULES}`;
     const signal = opts.signal || null;
     if (signal && signal.aborted) throw abortError();
     const st = getSettings();
-    if (!st.key) throw fail(NO_KEY, { code: "no_key" });
+    if (!st.key && !st.gkey) throw fail(NO_KEY, { code: "no_key" });
     if (kind === "text" && !clip(input, 10)) throw fail("Décris ce que tu as mangé (aliments et quantités).", { code: "empty_input" });
     const t0 = now();
     const predict = !!opts.predict, maxG = predict ? 10000 : 3000;
-    if (isDemoKey(st.key)) {
+    if (isDemoKey(st.gkey || st.key)) {
       await sleep(1200, signal);
       const r = sanitize(JSON.parse(JSON.stringify(DEMO[predict ? "predict" : kind])), kind, maxG);
       Object.defineProperty(r, "_meta", { value: { demo: true, ms: Math.round(now() - t0) } });
@@ -825,10 +900,10 @@ ${RULES}`;
       } else {
         content = textPrompt(input) + hintBlock(opts.hint) + (predict ? PREDICT : "");
       }
-      const r = await complete(st, content, dl);
+      const r = await run(st, content, dl);
       const res = await enrich(sanitize(r.json, kind, maxG), dl.signal);
       Object.defineProperty(res, "_meta", {
-        value: { ms: Math.round(now() - t0), usage: r.usage, model: st.model, analyse: clip(r.json.analyse, 400) },
+        value: { ms: Math.round(now() - t0), usage: r.usage, model: r.model, prov: r.prov, fallback: r.fallback || "", analyse: clip(r.json.analyse, 400) },
       });
       return res;
     } catch (e) {
@@ -928,9 +1003,9 @@ Réponds uniquement avec un objet JSON {"plats": [...]}.`;
     if (!(kcal >= 150 && kcal <= 5000)) throw fail("Indique un nombre de calories entre 150 et 5 000.", { code: "empty_input" });
     const n = Math.min(6, Math.max(1, Math.round(toNum(opts.count)) || 4));
     const st = getSettings();
-    if (!st.key) throw fail(NO_KEY, { code: "no_key" });
+    if (!st.key && !st.gkey) throw fail(NO_KEY, { code: "no_key" });
     const t0 = now();
-    if (isDemoKey(st.key)) {
+    if (isDemoKey(st.gkey || st.key)) {
       await sleep(1200, signal);
       const r = { plats: sanitizeRecipes(JSON.parse(JSON.stringify(DEMO.recipes))).slice(0, n) };
       Object.defineProperty(r, "_meta", { value: { demo: true, ms: Math.round(now() - t0) } });
@@ -940,16 +1015,15 @@ Réponds uniquement avec un objet JSON {"plats": [...]}.`;
     try {
       const content = recipePrompt(kcal, n, opts.wish, opts.avoid);
       const extra = { sname: "recettes", sobj: RECIPE_SCHEMA, maxTok: CFG.recipeTokens, temp: 0.8 };
-      let r, model = RECIPE_MODEL;
-      try { r = await complete({ key: st.key, model }, content, dl, extra); }
+      let r;
+      try { r = await run(st, content, dl, extra, RECIPE_MODEL); }
       catch (e) {
         // modèle des recettes retiré par Groq : on se rabat sur celui des photos
-        if (!(e && e.code === "model_not_found")) throw e;
-        model = st.model;
-        r = await complete(st, content, dl, extra);
+        if (!(e && e.code === "model_not_found" && st.key)) throw e;
+        r = await run({ key: st.key, model: st.model }, content, dl, extra);
       }
       const res = { plats: sanitizeRecipes(r.json).slice(0, n) };
-      Object.defineProperty(res, "_meta", { value: { ms: Math.round(now() - t0), usage: r.usage, model } });
+      Object.defineProperty(res, "_meta", { value: { ms: Math.round(now() - t0), usage: r.usage, model: r.model } });
       return res;
     } catch (e) {
       throw dl.error(e);
@@ -960,14 +1034,40 @@ Réponds uniquement avec un objet JSON {"plats": [...]}.`;
 
   /* ---------- test de la clé ---------- */
   // testKey() teste les réglages enregistrés ; testKey({ key, model }) teste des valeurs avant de les enregistrer
+  // teste chaque clé enregistrée (Gemini puis Groq) -> { ok, model, error, results: [{ name, ok, error }] }
   async function testKey(over) {
     const st = getSettings();
     if (isObj(over)) {
       if (over.key !== undefined) st.key = cleanKey(over.key);
+      if (over.gkey !== undefined) st.gkey = cleanKey(over.gkey);
       if (over.model !== undefined) st.model = cleanModel(over.model) || DEFAULT_MODEL;
     }
-    if (!st.key) return { ok: false, error: NO_KEY };
-    if (isDemoKey(st.key)) return { ok: true, model: st.model, demo: true };
+    if (!st.key && !st.gkey) return { ok: false, error: NO_KEY };
+    if (isDemoKey(st.gkey || st.key)) return { ok: true, model: st.model, demo: true };
+    const results = [];
+    if (st.gkey) results.push({ name: "Gemini", ...(await testGemini(st.gkey)) });
+    if (st.key) results.push({ name: "Groq", ...(await testGroq(st)) });
+    const good = results.find((x) => x.ok);
+    return { ok: !!good, model: good ? good.model : "", error: results.filter((x) => !x.ok).map((x) => x.error).join(" "), results };
+  }
+  async function testGemini(key) {
+    const dl = deadline(null, CFG.testTimeoutMs);
+    try {
+      const res = await net(GEMINI_API + "/models", { headers: { Authorization: "Bearer " + key }, signal: dl.signal });
+      if (!res.ok) return { ok: false, error: geminiError(res.status, res.text, GEMINI_MODEL).error.message };
+      let list = [];
+      try { list = JSON.parse(res.text).data || []; } catch (e) {}
+      if (list.length && !list.some((x) => x && String(x.id).replace(/^models\//, "") === GEMINI_MODEL))
+        return { ok: false, error: `Clé Gemini valide, mais le modèle « ${GEMINI_MODEL} » n'est plus proposé : l'app doit être mise à jour.` };
+      return { ok: true, model: GEMINI_MODEL };
+    } catch (e) {
+      const err = dl.error(e);
+      return { ok: false, error: err.code === "timeout" ? "Gemini ne répond pas. Vérifie ta connexion puis réessaie." : err.message };
+    } finally {
+      dl.done();
+    }
+  }
+  async function testGroq(st) {
     const dl = deadline(null, CFG.testTimeoutMs);
     try {
       const res = await net(API + "/models", { headers: { Authorization: "Bearer " + st.key }, signal: dl.signal });
@@ -993,6 +1093,7 @@ Réponds uniquement avec un objet JSON {"plats": [...]}.`;
 
   window.AI = {
     DEFAULT_MODEL,
+    GEMINI_MODEL,
     hasKey,
     getSettings,
     setSettings,

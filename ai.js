@@ -14,18 +14,22 @@
   const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta/openai";
   const GEMINI_MODEL = "gemini-3.8-flash";
   // 3.8 est parfois saturé (lent) : délai max, puis 3.6 (rapide), puis Groq
-  const GEMINI_MODELS = [["gemini-3.8-flash", 15000], ["gemini-3.6-flash", 25000]];
+  // qualité maximale : 3.8 a jusqu'à 100 s (saturé parfois), puis 3.6, puis Groq
+  const GEMINI_MODELS = [["gemini-3.8-flash", 100000], ["gemini-3.6-flash", 45000], ["gemini-3.5-flash", 45000]];
   // clé Gemini intégrée (app privée, offre gratuite sans facturation) : brouillée pour ne pas être lue telle quelle
   const BUILTIN_GKEY = (() => { try { return atob(["d0lnU0ZpREdG","ZElMVkV4S3Nu","TkdDMXE5SDhZ","eHY0SnlWbm5J","WElzZUE1V0s2","TlI4YkEuUUE="].join("")).split("").reverse().join(""); } catch (e) { return ""; } })();
   // délais : 60 s par analyse, 15 s pour le test de clé (dans CFG pour les tests)
-  const MAX_SIDE = 1280; // côté max de la photo envoyée (px) — Groq compte 2 048 tokens par image
+  const MAX_SIDE = 1280; // Groq (secours) : côté max de la photo envoyée (px), 2 048 tokens par image
   const JPEG_Q = 0.82;
+  // Gemini : photo en pleine résolution pour lire étiquettes, tableaux nutritionnels et écran de balance
+  // (4096 px max : limite de taille des canvas de Safari iPhone ; ≈ 5 Mo max par photo, 20 Mo par requête chez Gemini)
+  const FULL_SIDE = 4096, FULL_Q = 0.92, FULL_MAX = 5200000;
   const MAX_ITEMS = 8;
   // réglages d'appel (modifiables pour les tests via AI._t.CFG)
   // effort "none" : ~1,5 s et ~270 tokens de sortie par photo. L'offre gratuite Groq limite la SORTIE à
   // 1 000 tokens/minute (OTPM) : avec "low" (~1 000 tokens dont ~700 de réflexion) une 2e analyse dans la
   // minute serait refusée. Le champ "analyse" du JSON sert de courte réflexion à la place.
-  const CFG = { geminiEffort: "low", geminiTokens: 8192, effort: "none", maxTokensNone: 640, maxTokens: 2500, recipeTokens: 4000, retryWaitMax: 25, timeoutMs: 60000, testTimeoutMs: 15000 };
+  const CFG = { geminiEffort: "high", geminiTokens: 24000, effort: "none", maxTokensNone: 640, maxTokens: 2500, recipeTokens: 4000, retryWaitMax: 25, timeoutMs: 150000, testTimeoutMs: 15000 };
 
   /* ---------- petits utilitaires ---------- */
   const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
@@ -268,6 +272,7 @@
     properties: {
       analyse: { type: "string" },
       food: { type: "boolean" },
+      balance: { type: "number" },
       name: { type: "string" },
       items: {
         type: "array",
@@ -284,7 +289,7 @@
       confidence: { type: "string", enum: ["haute", "moyenne", "basse"] },
       note: { type: "string" },
     },
-    required: ["analyse", "food", "name", "items", "confidence", "note"],
+    required: ["analyse", "food", "balance", "name", "items", "confidence", "note"],
     additionalProperties: false,
   };
 
@@ -319,6 +324,7 @@
   // extra : réglages propres à une demande (schéma, tokens max, température) — cf. suggestRecipes
   async function complete(st, content, dl, extra) {
     const f = { json: true, schema: true, reasoning: true, sampling: true, effort: CFG.effort, ...(extra || {}) };
+    if (typeof content === "function") content = await content(st.prov);
     let waitedMs = 0, rateRetries = 0, serverRetries = 0, failedTries = 0;
     for (let attempt = 1; attempt <= 6; attempt++) {
       const res = await net((st.api || API) + "/chat/completions", {
@@ -587,12 +593,30 @@
     return { name, items, kcal, confidence, note };
   }
 
+  // poids lu sur la balance : il fait foi -> les quantités sont recalées dessus (proportions de l'IA gardées)
+  function applyScale(res, raw) {
+    const bal = Math.round(toNum(pick(raw || {}, ["balance", "scale", "poids_balance"])) * 10) / 10;
+    if (!(bal >= 2 && bal < 5000)) return res;
+    const tot = res.items.reduce((s, x) => s + x.g, 0);
+    if (!(tot > 0)) return res;
+    if (Math.abs(tot - bal) > Math.max(3, bal * 0.04)) {
+      const f = bal / tot;
+      for (const x of res.items) x.g = Math.round(x.g * f * 10) / 10;
+    }
+    res.scale = bal;
+    res.kcal = Math.round(res.items.reduce((s, x) => s + (x.g * x.k100) / 100, 0));
+    res.note = clip(`Poids lu sur ta balance : ${String(bal).replace(".", ",")} g.${res.note ? " " + res.note : ""}`, 160);
+    if (res.confidence === "basse") res.confidence = "moyenne";
+    return res;
+  }
+
   /* ---------- prompts (français) ---------- */
-  const SHAPE = '{"analyse": "…", "food": true, "name": "Poulet curry et riz", "items": [{"n": "Riz blanc cuit", "g": 200, "k100": 130, "brand": "", "ean": "", "src": "estimation"}, {"n": "Skyr nature", "g": 140, "k100": 57, "brand": "Danone", "ean": "", "src": "etiquette"}], "confidence": "moyenne", "note": "…"}';
+  const SHAPE = '{"analyse": "…", "food": true, "balance": 0, "name": "Poulet curry et riz", "items": [{"n": "Riz blanc cuit", "g": 200, "k100": 130, "brand": "", "ean": "", "src": "estimation"}, {"n": "Skyr nature", "g": 140, "k100": 57, "brand": "Danone", "ean": "", "src": "etiquette"}], "confidence": "moyenne", "note": "…"}';
   const PACK = `- PRODUITS EMBALLÉS (paquet, pot, boîte, canette, barquette, sachet, étiquette visible) : LIS tout le texte imprimé.
   · "n" = nom du produit tel qu'écrit (ex. « Skyr nature », « Lasagnes bolognaise »), "brand" = la marque lue (ex. « Danone », « Picard »), sinon "".
-  · Tableau nutritionnel lisible : "k100" = la valeur « Énergie … kcal » POUR 100 g exactement (convertis si seule la portion est donnée) et "src": "etiquette". Sinon "src": "estimation".
-  · Poids net imprimé (ex. « 300 g », « 33 cl ») : si l'emballage semble entier/mangé en entier, "g" = ce poids (1 cl ≈ 10 g), sauf précision contraire de l'utilisateur.
+  · Tableau nutritionnel lisible : "k100" = la valeur « Énergie … kcal » de la colonne « pour 100 g » / « pour 100 ml » / « per 100 g » EXACTEMENT telle qu'imprimée, et "src": "etiquette". Ne prends PAS la colonne « par portion » / « par part » / « % AR », ni la valeur en kJ (kJ ÷ 4,184 = kcal, seulement si les kcal manquent). Si seule la portion est donnée : k100 = kcal de la portion × 100 ÷ poids de la portion. Sinon "src": "estimation".
+  · Vérifie ta lecture : k100 doit être cohérent avec le type de produit (biscuits 450-520, chips 500-550, chocolat 520-560, céréales 370-450, yaourt 50-130, soda 40-45, plat cuisiné 100-200). Une étiquette lue prime toujours sur tes repères.
+  · Poids : écran de balance visible ⇒ "g" = le poids de la balance. Sinon poids net imprimé (ex. « 300 g », « 33 cl ») si l'emballage est mangé en entier (1 cl ≈ 10 g), ou nombre de portions/pièces mangées × poids de la portion indiqué sur l'emballage (ex. « 1 biscuit = 12,5 g »), sauf précision contraire de l'utilisateur.
   · "ean" = les chiffres du code-barres SEULEMENT s'ils sont tous lisibles avec certitude, sinon "".
   · Aliment non emballé : "brand": "", "ean": "", "src": "estimation".`;
   const RULES = `Règles :
@@ -620,6 +644,8 @@ Réponds uniquement avec un objet JSON de cette forme : ${SHAPE}`;
       ? `\nTu reçois ${nb} photos du MÊME repas (par ex. l'assiette + l'emballage ou l'étiquette nutritionnelle) : combine-les, lis les emballages pour connaître le produit exact, et ne compte jamais deux fois un aliment visible sur plusieurs photos.`
       : "";
     return `Tu es diététicien, expert de l'estimation des portions sur photo et de la lecture d'emballages. Analyse le repas sur cette photo et estime ses calories.${multi}
+BALANCE DE CUISINE — RÈGLE PRIORITAIRE : l'utilisateur pose souvent l'aliment (ou l'assiette) sur une balance numérique, la tare de l'assiette déjà faite. Si un écran de balance est visible, LIS ses chiffres avec soin (écran LCD à 7 segments : ne confonds pas 1/7, 3/8, 5/6, 0/8) et mets ce nombre dans "balance". C'est le poids EXACT, en grammes, de tout ce qui est posé dessus : la somme des "g" doit être ÉGALE à ce nombre (répartis-le entre les aliments posés dessus, matière grasse et sauce comprises). Ne remplace jamais ce poids par ton estimation visuelle, et n'ajoute aucun aliment qui n'est pas sur la balance. Pas de balance ou chiffres illisibles : "balance": 0.
+Une photo = souvent UN seul aliment (l'utilisateur pèse ses aliments un par un) : ne rajoute pas d'accompagnements invisibles.
 Repères d'échelle : assiette plate ≈ 26 cm de diamètre (assiette creuse ≈ 22 cm, bol ≈ 15 cm), fourchette ≈ 19 cm, cuillère à soupe ≈ 15 ml, verre ≈ 20 à 25 cl, main adulte ≈ 18 cm. Juge le volume (surface ET épaisseur), pas seulement la surface.
 Repères de poids : 1 cuillère à soupe d'huile = 10 g ; 1 noix de beurre = 10 g ; un quart d'assiette de riz ou de pâtes sur 2 cm d'épaisseur ≈ 150 g cuits ; un blanc de poulet ≈ 130 g cuit ; un steak haché = 100 à 125 g.
 N'oublie rien de visible : pain, boisson, sauce, dessert, accompagnement sur une assiette à côté.
@@ -820,11 +846,11 @@ ${RULES}`;
       case 8: ctx.transform(0, -1, 1, 0, 0, w); break;
     }
   }
-  // photo droite, réduite à MAX_SIDE px de côté max
-  async function orientedCanvas(blob) {
+  // photo droite, réduite à side px de côté max
+  async function orientedCanvas(blob, side) {
     const d = await decode(blob);
     try {
-      const k = Math.min(1, MAX_SIDE / Math.max(d.w, d.h));
+      const k = Math.min(1, (side || MAX_SIDE) / Math.max(d.w, d.h));
       const flat = resample(d.src, 0, 0, d.w, d.h, Math.max(1, Math.round(d.w * k)), Math.max(1, Math.round(d.h * k)));
       return applyOrientation(flat, d.orient);
     } finally { d.close(); }
@@ -841,10 +867,11 @@ ${RULES}`;
   }
   // une seule photo en cache : makeThumb + analyzePhoto sur le même fichier ne la décodent qu'une fois
   let cache = null;
-  function oriented(blob) {
-    if (cache && cache.blob === blob) return cache.p;
-    const p = orientedCanvas(blob);
-    cache = { blob, p };
+  function oriented(blob, side) {
+    side = side || MAX_SIDE;
+    if (cache && cache.blob === blob && cache.side === side) return cache.p;
+    const p = orientedCanvas(blob, side);
+    cache = { blob, side, p };
     p.catch(() => { if (cache && cache.p === p) cache = null; });
     return p;
   }
@@ -863,7 +890,13 @@ ${RULES}`;
     }
     return url;
   }
-  async function photoDataUrl(blob) {
+  async function photoDataUrl(blob, full) {
+    if (full) {
+      const c = await oriented(blob, FULL_SIDE);
+      let url = "";
+      for (const q of [FULL_Q, 0.85, 0.75]) { url = c.toDataURL("image/jpeg", q); if (url.length <= FULL_MAX) break; }
+      return url;
+    }
     const c = await oriented(blob);
     let url = c.toDataURL("image/jpeg", JPEG_Q);
     if (url.length > 3500000) url = c.toDataURL("image/jpeg", 0.6);
@@ -893,15 +926,25 @@ ${RULES}`;
         // 1 à 3 photos du même repas (Groq : 3 images max par requête)
         const files = (Array.isArray(input) ? input : [input]).filter(Boolean).slice(0, 3);
         if (!files.length) throw fail("Aucune photo à analyser.", { code: "bad_image" });
-        const urls = [];
-        for (const f of files) urls.push(await photoDataUrl(f)); // l'une après l'autre : moins de mémoire sur iPhone
+        // Gemini : pleine résolution ; Groq (secours) : 1280 px, préparée seulement si besoin
+        const text = photoPrompt(opts.hint, files.length) + (predict ? PREDICT : "");
+        const memo = {};
+        content = async (prov) => {
+          const full = prov === "gemini";
+          if (!memo[full]) {
+            const urls = [];
+            for (const f of files) urls.push(await photoDataUrl(f, full)); // l'une après l'autre : moins de mémoire sur iPhone
+            memo[full] = [{ type: "text", text }, ...urls.map((url) => ({ type: "image_url", image_url: { url, detail: "high" } }))];
+          }
+          return memo[full];
+        };
         if (dl.signal.aborted) throw abortError();
-        content = [{ type: "text", text: photoPrompt(opts.hint, urls.length) + (predict ? PREDICT : "") }, ...urls.map((url) => ({ type: "image_url", image_url: { url } }))];
       } else {
         content = textPrompt(input) + hintBlock(opts.hint) + (predict ? PREDICT : "");
       }
       const r = await run(st, content, dl);
       const res = await enrich(sanitize(r.json, kind, maxG), dl.signal);
+      if (kind === "photo" && !predict) applyScale(res, r.json);
       Object.defineProperty(res, "_meta", {
         value: { ms: Math.round(now() - t0), usage: r.usage, model: r.model, prov: r.prov, fallback: r.fallback || "", analyse: clip(r.json.analyse, 400) },
       });

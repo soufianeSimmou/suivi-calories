@@ -8,8 +8,14 @@ Web app iPhone (PWA) pour suivre un régime : aliments en grammes → calories, 
 
 ## Plat en photo (IA Gemini, Groq en secours)
 
-- **Modèles** : Google Gemini (offre gratuite, clé intégrée dans `ai.js`, brouillée) — `gemini-3.8-flash` (15 s max, souvent saturé)
-  puis `gemini-3.6-flash` ; Groq (`qwen/qwen3.8-27b`) en dernier secours si une clé Groq est enregistrée dans Profil.
+- **Modèles** : Google Gemini (offre gratuite, clé intégrée dans `ai.js`, brouillée) — `gemini-3.8-flash` en réflexion maximale
+  (`reasoning_effort: high`, 100 s max), puis `gemini-3.6-flash` et `gemini-3.5-flash` s'il est saturé ; Groq (`qwen/qwen3.8-27b`)
+  en dernier secours si une clé Groq est enregistrée dans Profil.
+- **Pleine qualité** : Gemini reçoit la photo en pleine résolution (jusqu'à 4096 px, JPEG 0,92, ≈ 5 Mo max) pour lire étiquettes et
+  écran de balance ; Groq reçoit une version 1280 px (sa limite). Analyse : 10 à 60 s.
+- **Balance** : l'IA lit l'écran de la balance (`balance` dans la réponse) ; l'app recale les grammes pour que leur somme soit égale
+  à ce poids (`applyScale`, note « Poids lu sur ta balance »). Une photo = souvent un seul aliment pesé.
+- **Étiquettes** : kcal de la colonne « pour 100 g » (jamais « par portion » ni kJ), contrôle de cohérence par type de produit.
   Appel par l'API compatible OpenAI de Gemini (`generativelanguage.googleapis.com/v1beta/openai`), CORS autorisé.
 
 Sur l'écran **Jour**, « Photo du plat » ouvre l'appareil photo ; l'IA reconnaît le plat, ses ingrédients (grammes, kcal)

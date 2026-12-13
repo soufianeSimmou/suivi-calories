@@ -2,7 +2,7 @@
 
 /* ---------- stockage ---------- */
 // version affichée en bas du Profil : la même que VERSION dans sw.js
-const APP_VERSION = "v15";
+const APP_VERSION = "v16";
 const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
@@ -1414,7 +1414,7 @@ function showLoading() {
   $("shTitle").textContent = RV.predict ? "Prédiction" : RV.src === "photo" ? "Photo du plat" : "Décrire le plat";
   setSheet(`${top}
       <div class="load-t" id="ldT" aria-live="polite">${LOAD_MSG[0][1]}</div>
-      <div class="load-s"><span id="ldS">0 s</span> · en général 5 à 15 secondes</div>
+      <div class="load-s"><span id="ldS">0 s</span> · analyse en pleine qualité : 10 à 60 secondes</div>
       <div class="prog"><i></i></div>`,
     `<button id="shCancel">Annuler</button>`, true);
   const t0 = Date.now();

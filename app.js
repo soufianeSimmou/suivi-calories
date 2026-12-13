@@ -2,7 +2,7 @@
 
 /* ---------- stockage ---------- */
 // version affichée en bas du Profil : la même que VERSION dans sw.js
-const APP_VERSION = "v16";
+const APP_VERSION = "v17";
 const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
@@ -229,7 +229,7 @@ function alignBase(items) {
   for (const it of items) {
     if (it.src === "etiquette" || it.src === "off") continue;
     const m = baseMatch(it.n);
-    if (!m) continue;
+    if (!m || (it.src === "web" && m.how !== "memo")) continue;
     it.k100 = m.k; it.src = m.how;
     if (m.how === "memo") it.n = m.n.slice(0, 60);
     else if (norm(m.n) !== norm(it.n)) it.ref = m.n.slice(0, 60);
@@ -1377,8 +1377,10 @@ async function analyse(hint) {
   try {
     let res;
     const predict = !!rv.predict;
-    if (rv.src === "photo") res = await AI.analyzePhoto(rv.files, { hint: hint || "", signal: ctrl.signal, predict });
-    else res = await AI.analyzeText(hint ? `${rv.text}\n(Précision : ${hint})` : rv.text, { signal: ctrl.signal, predict });
+    // isBase : les aliments de la base locale ne sont pas vérifiés sur internet (leur valeur sûre est appliquée par alignBase)
+    const web = { isBase: (n) => !!baseMatch(n), onStep: () => { SH.ldMsg = "Je vérifie les calories sur internet…"; } };
+    if (rv.src === "photo") res = await AI.analyzePhoto(rv.files, { hint: hint || "", signal: ctrl.signal, predict, ...web });
+    else res = await AI.analyzeText(hint ? `${rv.text}\n(Précision : ${hint})` : rv.text, { signal: ctrl.signal, predict, ...web });
     if (SH.ctrl !== ctrl || RV !== rv) return; // annulé / remplacé entre-temps
     SH.ctrl = null;
     rv.name = String((res && res.name) || "Plat").slice(0, 60);
@@ -1418,12 +1420,13 @@ function showLoading() {
       <div class="prog"><i></i></div>`,
     `<button id="shCancel">Annuler</button>`, true);
   const t0 = Date.now();
+  SH.ldMsg = "";
   stopTimer();
   SH.timer = setInterval(() => {
     const s = Math.floor((Date.now() - t0) / 1000);
     const el = $("ldS"); if (!el) return stopTimer();
     el.textContent = `${s} s`;
-    const m = LOAD_MSG.filter(([t]) => s >= t).pop()[1];
+    const m = SH.ldMsg || LOAD_MSG.filter(([t]) => s >= t).pop()[1];
     if ($("ldT").textContent !== m) $("ldT").textContent = m;
   }, 500);
 }
@@ -1447,7 +1450,7 @@ function showError(e, had) {
 /* -- vérification -- */
 const gTxt = (g) => String(Math.round(g * 10) / 10).replace(".", ",");
 // origine des kcal/100 g : "etiquette" (lue sur l'emballage) ou "off" (Open Food Facts) + produit trouvé
-const SRC_TXT = { etiquette: "Étiquette", off: "Open Food Facts", base: "Base d'aliments", memo: "Ta correction" };
+const SRC_TXT = { etiquette: "Étiquette", off: "Open Food Facts", web: "Internet", base: "Base d'aliments", memo: "Ta correction" };
 function srcOf(dst, it) {
   if (it && SRC_TXT[it.src]) dst.src = it.src;
   if (it && SRC_TXT[it.src] && it.ref) dst.ref = String(it.ref).slice(0, 60);

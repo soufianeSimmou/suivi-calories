@@ -16,6 +16,13 @@ Web app iPhone (PWA) pour suivre un régime : aliments en grammes → calories, 
 - **Balance** : l'IA lit l'écran de la balance (`balance` dans la réponse) ; l'app recale les grammes pour que leur somme soit égale
   à ce poids (`applyScale`, note « Poids lu sur ta balance »). Une photo = souvent un seul aliment pesé.
 - **Étiquettes** : kcal de la colonne « pour 100 g » (jamais « par portion » ni kJ), contrôle de cohérence par type de produit.
+- **Vérification sur internet** (badge « Internet » + nom du site) : après l'analyse, les 3 aliments les plus caloriques encore
+  estimés (pas d'étiquette, pas trouvés sur Open Food Facts, absents de la base locale) sont cherchés sur le web :
+  `gemini-3.1-flash-lite` lit une page de résultats DuckDuckGo avec l'outil `url_context` (API Gemini native `generateContent`)
+  et renvoie les kcal/100 g de la source la plus fiable. Refusé si la page n'a pas été lue ou si la valeur est 2,5× plus haute ou
+  basse que l'estimation. La recherche Google intégrée (`google_search`) n'a pas de quota gratuit : non utilisée.
+- **Quotas gratuits** : 20 requêtes par jour et par modèle Gemini ; la chaîne 3.8 → 3.7 → 3.6 → 3.5 → 3.1 Flash-Lite passe au
+  suivant dès qu'un modèle est épuisé (remise à zéro à minuit heure du Pacifique, ≈ 9 h en France).
   Appel par l'API compatible OpenAI de Gemini (`generativelanguage.googleapis.com/v1beta/openai`), CORS autorisé.
 
 Sur l'écran **Jour**, « Photo du plat » ouvre l'appareil photo ; l'IA reconnaît le plat, ses ingrédients (grammes, kcal)

@@ -15,7 +15,8 @@
   const GEMINI_MODEL = "gemini-3.8-flash";
   // 3.8 est parfois saturé (lent) : délai max, puis 3.6 (rapide), puis Groq
   // qualité maximale : 3.8 a jusqu'à 100 s (saturé parfois), puis 3.6, puis Groq
-  const GEMINI_MODELS = [["gemini-3.8-flash", 100000], ["gemini-3.6-flash", 45000], ["gemini-3.5-flash", 45000]];
+  // offre gratuite : 20 analyses par jour et par modèle -> la chaîne passe au suivant (refus instantané) quand l'un est épuisé
+  const GEMINI_MODELS = [["gemini-3.8-flash", 100000], ["gemini-3.7-flash", 45000], ["gemini-3.6-flash", 45000], ["gemini-3.5-flash", 40000], ["gemini-3.1-flash-lite", 30000]];
   // clé Gemini intégrée (app privée, offre gratuite sans facturation) : brouillée pour ne pas être lue telle quelle
   const BUILTIN_GKEY = (() => { try { return atob(["d0lnU0ZpREdG","ZElMVkV4S3Nu","TkdDMXE5SDhZ","eHY0SnlWbm5J","WElzZUE1V0s2","TlI4YkEuUUE="].join("")).split("").reverse().join(""); } catch (e) { return ""; } })();
   // délais : 60 s par analyse, 15 s pour le test de clé (dans CFG pour les tests)
@@ -513,8 +514,46 @@
     const it = j && j.status === 1 && j.product ? offItem(j.product) : null;
     return it ? { ...it, ean } : null;
   }
+  // vérification sur internet (gratuit) : Gemini Flash-Lite lit une page de résultats DuckDuckGo (outil url_context).
+  // La recherche Google intégrée (google_search) n'a pas de quota gratuit ; url_context si, sur ce modèle.
+  const WEB_MODEL = "gemini-3.1-flash-lite", WEB_MAX = 3, WEB_MS = 25000;
+  const WEB_SCHEMA = { type: "object", properties: { trouve: { type: "boolean" }, k100: { type: "number" }, source: { type: "string" }, preuve: { type: "string" } }, required: ["trouve", "k100", "source", "preuve"] };
+  async function webLookup(it, gkey, outer) {
+    const q = `${it.brand ? it.brand + " " : ""}${it.n} calories pour 100 g`;
+    const url = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(q);
+    const text = `Tu vérifies une valeur nutritionnelle. Lis cette page de résultats de recherche : ${url}
+Aliment : « ${it.n} »${it.brand ? ` de la marque ou de l'enseigne « ${it.brand} »` : ""}, tel que mangé (cuit / prêt à manger).
+Trouve dans les résultats la valeur en kcal POUR 100 g de CET aliment précis (de préférence : site officiel de la marque ou de l'enseigne, Open Food Facts, Ciqual, Fatsecret, site de nutrition sérieux). Ignore les valeurs d'un autre produit. Valeur donnée par portion : convertis avec le poids de la portion. Valeur en kJ : divise par 4,184. Plusieurs sources : prends la plus fiable ou la médiane. Rien de fiable pour cet aliment précis : "trouve": false.
+Réponds en JSON : {"trouve": true, "k100": 0, "source": "nom du site", "preuve": "extrait court lu dans la page"}`;
+    const dl = deadline(outer, WEB_MS);
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${WEB_MODEL}:generateContent`, {
+        method: "POST", signal: dl.signal,
+        headers: { "x-goog-api-key": gkey, "Content-Type": "application/json" },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text }] }], tools: [{ url_context: {} }],
+          generationConfig: { responseMimeType: "application/json", responseJsonSchema: WEB_SCHEMA } }),
+      });
+      if (!r.ok) return null;
+      const c = ((await r.json()).candidates || [])[0];
+      if (!c || !c.content) return null;
+      // la page doit avoir été réellement lue (sinon le modèle répondrait de mémoire)
+      const read = ((c.urlContextMetadata || {}).urlMetadata || []).some((m) => /SUCCESS/.test(m.urlRetrievalStatus || ""));
+      if (!read) return null;
+      const out = (c.content.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("");
+      const o = extractJson(out);
+      const k = Math.round(toNum(o && o.k100));
+      if (!o || o.trouve !== true || !(k > 0 && k <= 950)) return null;
+      // garde-fou : une valeur 2,5 fois plus haute ou plus basse que l'estimation est sûrement un autre produit
+      if (it.k100 > 0 && (k > it.k100 * 2.5 || k < it.k100 / 2.5)) return null;
+      return { k100: k, source: clip(o.source, 40) };
+    } catch (e) {
+      if (outer && outer.aborted) throw abortError();
+      return null; // internet indisponible ou trop lent : on garde l'estimation
+    } finally { dl.done(); }
+  }
+
   // remplace les kcal estimées des produits emballés reconnus par les vraies valeurs (sauf si lues sur l'étiquette)
-  async function enrich(res, signal) {
+  async function enrich(res, signal, web) {
     const todo = res.items.filter((it) => it.src !== "etiquette" && (it.ean || it.brand));
     const found = [];
     await Promise.all(todo.map(async (it) => {
@@ -523,10 +562,30 @@
       it.k100 = r.k100; it.src = "off"; it.ref = r.ref;
       found.push(it.n);
     }));
+    // puis vérification sur internet des aliments encore estimés (hors base d'aliments de l'app), les plus caloriques d'abord
+    const webFound = [];
+    if (web && web.gkey && !isDemoKey(web.gkey)) {
+      const cand = res.items
+        .filter((it) => !it.src && (it.g * it.k100) / 100 >= 30 && !(web.isBase && web.isBase(it.n)))
+        .sort((a, b) => b.g * b.k100 - a.g * a.k100).slice(0, WEB_MAX);
+      if (cand.length) {
+        if (web.onStep) try { web.onStep("web"); } catch (e) { /* affichage seulement */ }
+        await Promise.all(cand.map(async (it) => {
+          const r = await webLookup(it, web.gkey, signal);
+          if (!r) return;
+          it.k100 = r.k100; it.src = "web"; it.ref = r.source;
+          webFound.push(it.n);
+        }));
+      }
+    }
     for (const it of res.items) { delete it.brand; delete it.ean; }
-    if (found.length) {
+    if (found.length || webFound.length) {
       res.kcal = Math.round(res.items.reduce((s, x) => s + (x.g * x.k100) / 100, 0));
-      res.note = clip(`Calories de ${found.length > 1 ? found.length + " produits" : "« " + found[0] + " »"} prises sur Open Food Facts.${res.note ? " " + res.note : ""}`, 160);
+      const one = (l, w) => (l.length > 1 ? l.length + " " + w : "« " + l[0] + " »");
+      const parts = [];
+      if (found.length) parts.push(`Calories de ${one(found, "produits")} prises sur Open Food Facts.`);
+      if (webFound.length) parts.push(`Calories de ${one(webFound, "aliments")} vérifiées sur internet.`);
+      res.note = clip(parts.join(" ") + (res.note ? " " + res.note : ""), 160);
     }
     return res;
   }
@@ -943,7 +1002,7 @@ ${RULES}`;
         content = textPrompt(input) + hintBlock(opts.hint) + (predict ? PREDICT : "");
       }
       const r = await run(st, content, dl);
-      const res = await enrich(sanitize(r.json, kind, maxG), dl.signal);
+      const res = await enrich(sanitize(r.json, kind, maxG), dl.signal, { gkey: st.gkey, isBase: opts.isBase, onStep: opts.onStep });
       if (kind === "photo" && !predict) applyScale(res, r.json);
       Object.defineProperty(res, "_meta", {
         value: { ms: Math.round(now() - t0), usage: r.usage, model: r.model, prov: r.prov, fallback: r.fallback || "", analyse: clip(r.json.analyse, 400) },

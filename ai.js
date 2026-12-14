@@ -713,6 +713,24 @@ Plat familial à partager (grand plat, moule, grande pizza familiale de 40 cm et
 Si la photo ne montre ni nourriture ni boisson : "food": false, "items": [] et explique pourquoi dans "note".
 ${RULES}${hintBlock(hint)}`;
   }
+  /* ---------- ChatGPT (manuel) : la même consigne, à envoyer dans l'app ChatGPT ; sa réponse est recollée ici ---------- */
+  function gptPrompt(kind, o) {
+    o = isObj(o) ? o : {};
+    let p = kind === "photo" ? photoPrompt(o.hint, o.nb || 1) : textPrompt(o.text || "") + hintBlock(o.hint);
+    if (o.predict) p += PREDICT;
+    return p.replace("Réponds uniquement avec un objet JSON de cette forme :",
+      "Cherche sur internet les valeurs officielles quand c'est utile (site de la marque ou de l'enseigne, Open Food Facts, Ciqual). Réponds en 3 lignes maximum (aliments, grammes, kcal), puis termine OBLIGATOIREMENT par un bloc de code json (je le copie dans mon app de suivi) exactement de cette forme :");
+  }
+  function parseReply(text, kind, predict) {
+    const o = extractJson(text);
+    if (!isObj(o)) throw fail("Je ne trouve pas le résultat dans le texte collé. Dans ChatGPT, touche « Copier » sur le bloc de code (ou copie toute sa réponse), puis réessaie.", { code: "bad_paste" });
+    const res = sanitize(o, kind, predict ? 10000 : 3000);
+    if (kind === "photo" && !predict) applyScale(res, o);
+    for (const it of res.items) { delete it.brand; delete it.ean; }
+    Object.defineProperty(res, "_meta", { value: { prov: "chatgpt", model: "ChatGPT", analyse: clip(o.analyse, 400) } });
+    return res;
+  }
+
   function textPrompt(text) {
     return `Tu es diététicien. Voici la description libre de ce que l'utilisateur a mangé :
 « ${clip(text, 2000)} »
@@ -1194,6 +1212,8 @@ Réponds uniquement avec un objet JSON {"plats": [...]}.`;
   }
 
   window.AI = {
+    gptPrompt,
+    parseReply,
     DEFAULT_MODEL,
     GEMINI_MODEL,
     hasKey,

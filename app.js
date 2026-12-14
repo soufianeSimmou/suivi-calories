@@ -2,7 +2,7 @@
 
 /* ---------- stockage ---------- */
 // version affichée en bas du Profil : la même que VERSION dans sw.js
-const APP_VERSION = "v17";
+const APP_VERSION = "v18";
 const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
@@ -225,11 +225,11 @@ function baseMatch(n) {
   }
   return best ? { n: best.n, k: best.k, how: "base" } : null;
 }
-function alignBase(items) {
+function alignBase(items, memoOnly) {
   for (const it of items) {
     if (it.src === "etiquette" || it.src === "off") continue;
     const m = baseMatch(it.n);
-    if (!m || (it.src === "web" && m.how !== "memo")) continue;
+    if (!m || ((it.src === "web" || memoOnly) && m.how !== "memo")) continue;
     it.k100 = m.k; it.src = m.how;
     if (m.how === "memo") it.n = m.n.slice(0, 60);
     else if (norm(m.n) !== norm(it.n)) it.ref = m.n.slice(0, 60);
@@ -1275,6 +1275,7 @@ function openSheet(title) {
 }
 function closeSheet() {
   stopTimer();
+  gptClear();
   stopScan();
   if (SH.ctrl) { const c = SH.ctrl; SH.ctrl = null; c.abort(); }
   if (RV && RV.urls) { const us = RV.urls; setTimeout(() => us.forEach((u) => URL.revokeObjectURL(u)), 500); }
@@ -1327,8 +1328,8 @@ function showPrep() {
   setSheet(`<div class="shots">${shots}${add}</div>
       <div class="lbl">Ajoute une précision (facultatif)</div>
       <textarea id="prHint" rows="2" maxlength="300" placeholder="ex : lasagnes Picard 300 g, j'en ai mangé la moitié, 1 c. à soupe d'huile">${esc(RV.hint || "")}</textarea>
-      <p class="prep-help">L'IA lit aussi le texte des emballages (marque, poids, tableau nutritionnel, code-barres) et cherche les vraies calories du produit sur Open Food Facts.</p>`,
-    `<button class="primary" id="prGo">Analyser</button>`, true);
+      <p class="prep-help">ChatGPT reçoit ta photo en pleine qualité avec la consigne déjà prête (poids de la balance, étiquettes, marques). Tu recolles sa réponse ici.</p>`,
+    `<button class="primary" id="prGpt">Analyser avec ChatGPT</button><button id="prGo" class="alt">IA intégrée (Gemini)</button>`, true);
 }
 ["photoBtn", "libBtn", "fab"].forEach((id) => $(id).addEventListener("click", (ev) => {
   if (!aiReady()) { ev.preventDefault(); sheetNoKey(); }
@@ -1353,7 +1354,7 @@ function sheetDescribe() {
   openSheet("Décrire le plat");
   setSheet(`<p class="small muted" style="margin:0 0 10px">Écris ce qu'il y a dans ton assiette, avec les quantités si tu les connais. L'IA fait le reste.</p>
       <textarea id="dsText" rows="4" maxlength="600" placeholder="ex : 200 g de riz, 1 blanc de poulet, des haricots verts, 1 c. à soupe d'huile"></textarea>`,
-    `<button class="primary" id="dsGo" disabled>Analyser</button>`);
+    `<button class="primary" id="dsGpt" disabled>Analyser avec ChatGPT</button><button id="dsGo" class="alt" disabled>IA intégrée (Gemini)</button>`);
   $("dsText").focus();
 }
 function goAiSettings() {
@@ -1383,19 +1384,7 @@ async function analyse(hint) {
     else res = await AI.analyzeText(hint ? `${rv.text}\n(Précision : ${hint})` : rv.text, { signal: ctrl.signal, predict, ...web });
     if (SH.ctrl !== ctrl || RV !== rv) return; // annulé / remplacé entre-temps
     SH.ctrl = null;
-    rv.name = String((res && res.name) || "Plat").slice(0, 60);
-    rv.items = ((res && res.items) || [])
-      .filter((it) => it && Number(it.g) > 0 && Number.isFinite(Number(it.k100)))
-      .map((it) => srcOf({ n: String(it.n || "Aliment"), g: Number(it.g), k100: Number(it.k100) }, it));
-    alignBase(rv.items);
-    rv.items.forEach((it) => { it.ai = it.n; });
-    rv.swap = -1;
-    rv.factor = 1;
-    rv.conf = res && CONF_TXT[res.confidence] ? res.confidence : null;
-    rv.note = (res && res.note) || "";
-    rv.hint = hint || "";
-    rv.portion = null; // prédiction : recalculée sur le nouveau résultat
-    showResult();
+    applyRes(rv, res, hint, false);
   } catch (e) {
     if (SH.ctrl !== ctrl || RV !== rv) return;
     SH.ctrl = null;
@@ -1403,7 +1392,123 @@ async function analyse(hint) {
     showError(e, had);
   }
 }
+// résultat d'analyse (IA intégrée ou réponse ChatGPT recollée) -> écran de vérification
+function applyRes(rv, res, hint, gpt) {
+  rv.name = String((res && res.name) || "Plat").slice(0, 60);
+  rv.items = ((res && res.items) || [])
+    .filter((it) => it && Number(it.g) > 0 && Number.isFinite(Number(it.k100)))
+    .map((it) => srcOf({ n: String(it.n || "Aliment"), g: Number(it.g), k100: Number(it.k100) }, it));
+  alignBase(rv.items, gpt); // ChatGPT : on garde ses valeurs, seules tes corrections s'appliquent
+  rv.items.forEach((it) => { it.ai = it.n; });
+  rv.swap = -1;
+  rv.factor = 1;
+  rv.conf = res && CONF_TXT[res.confidence] ? res.confidence : null;
+  rv.note = (res && res.note) || "";
+  rv.hint = hint || "";
+  rv.gpt = !!gpt;
+  rv.portion = null; // prédiction : recalculée sur le nouveau résultat
+  showResult();
+}
 const showResult = () => (RV.predict ? showPred() : showReview());
+
+/* -- ChatGPT (manuel) : photo + consigne envoyées par la feuille de partage, réponse recollée ici -- */
+const GPT_KEY = "suivi-calories-gpt";
+function copyText(t) {
+  try { if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(t).catch(() => copyOld(t)); } catch (e) { /* repli */ }
+  copyOld(t);
+}
+function copyOld(t) {
+  const ta = document.createElement("textarea");
+  ta.value = t; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+  document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+  try { document.execCommand("copy"); } catch (e) { /* tant pis */ }
+  ta.remove();
+}
+function gptOpen(hint) {
+  if (!RV) return;
+  const rv = RV;
+  if (SH.ctrl) { const c = SH.ctrl; SH.ctrl = null; c.abort(); }
+  rv.hint = rv.lastHint = hint || "";
+  rv.prep = false;
+  rv.gptKind = rv.src === "photo" ? "photo" : "text";
+  const text = rv.src === "photo" ? "" : hint ? `${rv.text}\n(Précision : ${hint})` : rv.text;
+  rv.gptPrompt = AI.gptPrompt(rv.gptKind, { hint: rv.src === "photo" ? hint : "", nb: Math.max(1, (rv.files || []).length), predict: !!rv.predict, text });
+  copyText(rv.gptPrompt);
+  gptShare(rv); // dans le même geste que le tap (exigé par Safari)
+  gptSave(rv);
+  showGpt();
+}
+function gptShare(rv) {
+  if (!rv || !rv.gptPrompt) return;
+  const files = (rv.files || []).filter(Boolean);
+  const okFiles = files.length && navigator.canShare && (() => { try { return navigator.canShare({ files }); } catch (e) { return false; } })();
+  if (navigator.share && (!files.length || okFiles)) {
+    navigator.share(files.length ? { files, text: rv.gptPrompt } : { text: rv.gptPrompt }).catch(() => {});
+    return;
+  }
+  // pas de feuille de partage (ordinateur) : consigne copiée + ChatGPT dans un onglet
+  window.open(files.length ? "https://chatgpt.com/" : "https://chatgpt.com/?q=" + encodeURIComponent(rv.gptPrompt), "_blank", "noopener");
+  if (files.length) toast("Consigne copiée : colle-la dans ChatGPT avec ta photo");
+}
+// l'iPhone peut fermer l'app pendant qu'on est dans ChatGPT : la demande en cours est gardée 3 h
+function gptSave(rv) {
+  Promise.resolve(rv.thumbP).catch(() => null).then((th) => {
+    if (RV !== rv) return;
+    try {
+      localStorage.setItem(GPT_KEY, JSON.stringify({ at: Date.now(), src: rv.src, kind: rv.gptKind, predict: !!rv.predict,
+        hint: rv.hint || "", text: rv.text || "", budget: rv.budget || null, prompt: rv.gptPrompt, thumb: okPhoto(th) }));
+    } catch (e) { /* stockage plein : tant pis */ }
+  });
+}
+function gptClear() { try { localStorage.removeItem(GPT_KEY); } catch (e) { /* rien */ } }
+function gptRestore() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem(GPT_KEY)); } catch (e) { /* illisible */ }
+  if (!p || !p.prompt || !(Date.now() - p.at < 3 * 3600e3)) return gptClear();
+  RV = { mode: "new", src: p.src === "photo" ? "photo" : "text", predict: !!p.predict, prep: false, files: [], urls: [], objUrl: p.thumb || null,
+    thumbP: Promise.resolve(p.thumb || null), text: p.text || "", hint: p.hint || "", budget: p.budget || null, gptKind: p.kind, gptPrompt: p.prompt };
+  openSheet("ChatGPT");
+  showGpt();
+}
+function showGpt() {
+  stopTimer();
+  const rv = RV;
+  $("shTitle").textContent = rv.predict ? "Prédiction · ChatGPT" : "ChatGPT";
+  const top = rv.src === "photo" && rv.objUrl ? `<div class="hero dim"><img src="${rv.objUrl}" alt=""></div>` : rv.text ? `<div class="quote">« ${esc(rv.text)} »</div>` : "";
+  setSheet(`${top}
+      <ol class="gpt-steps">
+        <li>Dans la fenêtre de partage, choisis <b>ChatGPT</b> et envoie${rv.src === "photo" ? " : la photo et la consigne sont déjà dedans" : ""}. Si la consigne manque, colle-la (elle est déjà copiée).</li>
+        <li>Quand ChatGPT a répondu, touche <b>Copier</b> sur son bloc de code.</li>
+        <li>Reviens ici et touche <b>Coller la réponse</b>.</li>
+      </ol>
+      <textarea id="gpText" rows="3" placeholder="…ou colle ici la réponse de ChatGPT"></textarea>
+      <p class="gpt-err" id="gpErr" role="alert"></p>`,
+    `<button class="primary" id="gpPaste">Coller la réponse</button>
+      <div class="gpt-row"><button id="gpSend">Renvoyer à ChatGPT</button><button id="gpCopy">Copier la consigne</button></div>`, true);
+}
+async function gptPaste() {
+  let t = "";
+  try { t = await navigator.clipboard.readText(); } catch (e) { /* refusé */ }
+  if (!t || !t.includes("{")) {
+    $("gpErr").textContent = t ? "Le presse-papiers ne contient pas la réponse : dans ChatGPT, touche « Copier » sur le bloc de code." : "Je n'ai pas pu lire le presse-papiers : colle la réponse dans le champ ci-dessus (appui long → Coller).";
+    return;
+  }
+  gptApply(t, true);
+}
+function gptApply(t, loud) {
+  const rv = RV;
+  if (!rv) return false;
+  try {
+    const res = AI.parseReply(t, rv.gptKind || (rv.src === "photo" ? "photo" : "text"), !!rv.predict);
+    gptClear();
+    applyRes(rv, res, rv.hint, true);
+    return true;
+  } catch (e) {
+    const el = $("gpErr");
+    if (el && loud) el.textContent = e.message;
+    return false;
+  }
+}
 function cancelAnalysis() {
   const c = SH.ctrl; SH.ctrl = null;
   if (c) c.abort();
@@ -1595,14 +1700,14 @@ function showPredPrep() {
       <div class="lbl">Je ne veux pas dépasser</div>
       <div class="unit"><input id="pdBudget" inputmode="numeric" placeholder="ex : 1000" autocomplete="off" value="${RV.budget > 0 ? RV.budget : ""}" aria-label="Budget en kcal"><span>kcal</span></div>
       <div class="chips">${chips.map(([v, t]) => `<button type="button" data-bud="${v}">${t}</button>`).join("")}</div>`,
-    `<button class="primary" id="pdGo">Calculer</button>`, true);
+    `<button class="primary" id="pdGpt">Calculer avec ChatGPT</button><button id="pdGo" class="alt">IA intégrée (Gemini)</button>`, true);
   updPredGo();
 }
 function updPredGo() {
   const b = $("pdGo"); if (!b) return;
-  b.disabled = !((RV.files.length || RV.text.trim().length >= 3) && RV.budget > 0);
+  b.disabled = $("pdGpt").disabled = !((RV.files.length || RV.text.trim().length >= 3) && RV.budget > 0);
 }
-function predGo() {
+function predGo(gpt) {
   if (!RV || !RV.predict) return;
   const t = RV.text.trim();
   if ((!RV.files.length && t.length < 3) || !(RV.budget > 0)) return;
@@ -1612,8 +1717,8 @@ function predGo() {
   if (RV.src === "photo") {
     const f = RV.files[0];
     RV.thumbP = Promise.resolve().then(() => AI.makeThumb(f, 160)).catch(() => null);
-    analyse(t); // le texte accompagne la photo comme précision
-  } else { RV.text = t; analyse(""); }
+    if (gpt) gptOpen(t); else analyse(t); // le texte accompagne la photo comme précision
+  } else { RV.text = t; if (gpt) gptOpen(""); else analyse(""); }
 }
 function predInfo() {
   const totG = RV.items.reduce((s, it) => s + it.g, 0), totK = kcalSum(RV.items);
@@ -2015,9 +2120,15 @@ $("sheet").addEventListener("click", (ev) => {
   switch (b.id) {
     case "shClose": closeSheet(); break;
     case "prGo": RV.hint = $("prHint").value.trim(); RV.prep = false; analyse(RV.hint); break;
+    case "prGpt": RV.hint = $("prHint").value.trim(); gptOpen(RV.hint); break;
+    case "dsGpt": { const t = $("dsText").value.trim(); if (t.length < 3) return; RV.text = t; gptOpen(""); break; }
+    case "pdGpt": predGo(true); break;
+    case "gpPaste": gptPaste(); break;
+    case "gpSend": gptShare(RV); copyText(RV.gptPrompt); break;
+    case "gpCopy": copyText(RV.gptPrompt); toast("Consigne copiée"); break;
     case "shCancel": cancelAnalysis(); break;
     case "rvOk": rvSubmit(); break;
-    case "rvRe": analyse($("rvHint").value.trim()); break;
+    case "rvRe": if (RV.gpt) gptOpen($("rvHint").value.trim()); else analyse($("rvHint").value.trim()); break;
     case "rvDel": { const { foods, entry } = RV; closeSheet(); removeEntry(foods, entry, entry.n); break; }
     case "erRetry": analyse(RV.lastHint); break;
     case "erBack": showResult(); break;
@@ -2040,7 +2151,8 @@ $("sheet").addEventListener("input", (ev) => {
   else if (t.id === "rvAdd") rvSuggest();
   else if (t.id === "rvSwap") swapSuggest();
   else if (t.id === "prHint") RV.hint = t.value;
-  else if (t.id === "dsText") $("dsGo").disabled = t.value.trim().length < 3;
+  else if (t.id === "dsText") $("dsGo").disabled = $("dsGpt").disabled = t.value.trim().length < 3;
+  else if (t.id === "gpText" && t.value.includes("}")) gptApply(t.value, true);
   else if (t.id === "pdText") {
     RV.text = t.value;
     const m = BUDGET_RE.exec(t.value), v = m ? num(m[1].replace(/[\s.]/g, "")) : null;
@@ -2497,6 +2609,7 @@ document.addEventListener("visibilitychange", () => {
 });
 renderDay();
 if (!S.profile) go("profil");
+else gptRestore(); // retour de ChatGPT après que l'iPhone a fermé l'app
 
 // mise à jour automatique : nouvelle version publiée => l'app se recharge toute seule
 $("appVer").textContent = `Suivi Calories · version ${APP_VERSION}`;

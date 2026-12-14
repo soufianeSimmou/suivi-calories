@@ -6,6 +6,17 @@ Web app iPhone (PWA) pour suivre un régime : aliments en grammes → calories, 
 - Installation iPhone : ouvrir le lien dans **Safari** → bouton Partager → **Sur l'écran d'accueil**.
 - Après une modification du code, augmenter `VERSION` dans `sw.js` et `APP_VERSION` dans `app.js` (affichée en bas du Profil).
 
+## Analyse avec ChatGPT (par défaut)
+
+« Analyser avec ChatGPT » (photo, Décrire, Prédiction) : la consigne complète (même prompt que l'IA intégrée, `AI.gptPrompt`)
+est copiée et la **feuille de partage** iOS s'ouvre avec la photo d'origine + la consigne → choisir l'app ChatGPT et envoyer.
+ChatGPT termine par un bloc de code JSON ; « Copier » dans ChatGPT puis **Coller la réponse** dans l'app (ou coller dans le champ) :
+`AI.parseReply` lit le JSON (même nettoyage + recalage sur la balance). Les valeurs de ChatGPT sont gardées (seules tes corrections
+`S.alias` s'appliquent, pas la base d'aliments). Si l'iPhone ferme l'app pendant qu'on est dans ChatGPT, la demande est gardée 3 h
+(`suivi-calories-gpt` : texte, miniature, consigne) et l'écran « Coller la réponse » se rouvre au retour.
+Sans feuille de partage (ordinateur) : consigne copiée et chatgpt.com ouvert (texte envoyé via `?q=`).
+« IA intégrée (Gemini) » reste disponible en second bouton.
+
 ## Plat en photo (IA Gemini, Groq en secours)
 
 - **Modèles** : Google Gemini (offre gratuite, clé intégrée dans `ai.js`, brouillée) — `gemini-3.8-flash` en réflexion maximale

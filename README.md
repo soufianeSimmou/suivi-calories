@@ -109,6 +109,8 @@ Carte sur **Jour** (aujourd'hui) : note ta nuit (« endormi à », « réveillé
 - **Pesée du matin** : tant que tu ne t'es pas pesé, une carte en haut de « Jour » la demande (après les toilettes, avant de boire/manger).
 - **Tendance** (Mois → Poids) : lissage de Holt (niveau + pente, α 0,25 / β 0,08) des pesées — sans retard quand on maigrit
   régulièrement ; c'est elle qu'il faut regarder, pas la pesée du jour. Rythme = pente des 3 dernières semaines (moindres carrés).
+- **Prévision** (mois en cours) : la tendance est prolongée jusqu'à la fin du mois en pointillés épais, au rythme réel des
+  3 dernières semaines (sinon au rythme de l'objectif du profil) ; « Fin du mois (prévision) » donne le poids attendu le dernier jour.
 - **Vraie dépense / recalage** (Profil) : sur les 4 dernières semaines, dépense = moyenne mangée − pente du poids × 7 700.
   Conditions : ≥ 8 pesées, ≥ 14 jours, ≥ 10 repas notés, ≥ 70 % des jours notés ; proposé seulement si la précision est ≤ ± 300 kcal.
   L'écart avec la formule (limité à ± 500 kcal) s'ajoute à la dépense de maintien **à partir du jour où il est accepté**

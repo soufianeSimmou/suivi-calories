@@ -2,7 +2,7 @@
 
 /* ---------- stockage ---------- */
 // version affichée en bas du Profil : la même que VERSION dans sw.js
-const APP_VERSION = "v18";
+const APP_VERSION = "v19";
 const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
@@ -2328,11 +2328,21 @@ function renderWeight(data) {
   $("wEmpty").style.display = has.length ? "none" : "";
   svg.style.display = $("wLegend").style.display = has.length ? "" : "none";
   svg._pts = has.length ? pts : null;
+  // prévision : la tendance prolongée jusqu'à la fin du mois en cours, au rythme réel des 3 dernières semaines
+  // (sinon au rythme de l'objectif du profil)
+  const tp0 = pts.filter((p) => p.t != null), lt = tp0[tp0.length - 1];
+  const perDay = rate ? rate.perWeek / 7 : S.profile && S.profile.loss ? -S.profile.loss / dim(ym) : null;
+  const fc = ym === today().slice(0, 7) && lt && perDay != null && lt.idx < pts.length - 1
+    ? pts.slice(lt.idx).map((p) => ({ idx: p.idx, f: lt.t + perDay * (dayNum(p.k) - dayNum(lt.k)) })) : null;
+  if (fc) for (const q of fc.slice(1)) pts[q.idx].f = q.f;
+  $("wFcRow").style.display = fc ? "" : "none";
+  $("wFcLeg").style.display = fc ? "" : "none";
+  if (fc) $("wFc").textContent = `≈ ${fmt1(fc[fc.length - 1].f)} kg`;
   if (!has.length) return;
 
   const W = svg.clientWidth || 340, H = 170, padL = 34, padR = 34, padB = 18, padT = 10;
   const plotW = W - padL - padR, plotH = H - padB - padT;
-  const vals = has.flatMap((p) => [p.w, p.t]).filter((v) => v != null);
+  const vals = has.flatMap((p) => [p.w, p.t]).concat(fc ? [fc[fc.length - 1].f] : []).filter((v) => v != null);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   const mid = (lo + hi) / 2, half = Math.max(1, (hi - lo) / 2 + 0.3); // au moins 2 kg d'amplitude
   lo = mid - half; hi = mid + half;
@@ -2348,10 +2358,18 @@ function renderWeight(data) {
   s += `<line id="wCross" x1="0" x2="0" y1="${padT}" y2="${padT + plotH}" stroke="var(--muted)" stroke-width="1" stroke-dasharray="3 3" style="display:none"/>`;
   // tendance : ligne 2 px ; pesées : points 8 px entourés de la couleur de la carte
   const tp = pts.filter((p) => p.t != null);
+  // prévision : trait épais en pointillés, dans le prolongement de la tendance
+  if (fc) {
+    s += `<path d="${fc.map((p, i) => `${i ? "L" : "M"}${xx(p.idx).toFixed(1)},${yy(p.f).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--accent)" stroke-width="4.5" stroke-opacity=".6" stroke-dasharray="1 8" stroke-linecap="round"/>`;
+    const e = fc[fc.length - 1];
+    s += `<circle cx="${xx(e.idx)}" cy="${yy(e.f)}" r="4.5" fill="var(--card)" stroke="var(--accent)" stroke-width="2.5"/>`;
+    s += `<text class="wlbl" x="${xx(e.idx) + 8}" y="${yy(e.f) + 4}" fill-opacity=".7">${fmt1(e.f)}</text>`;
+  }
   if (tp.length > 1) s += `<path d="${tp.map((p, i) => `${i ? "L" : "M"}${xx(p.idx).toFixed(1)},${yy(p.t).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
   for (const p of has) s += `<circle cx="${xx(p.idx)}" cy="${yy(p.w)}" r="4" fill="var(--muted)" stroke="var(--card)" stroke-width="2"/>`;
   const last = tp[tp.length - 1];
-  if (last) s += `<text class="wlbl" x="${xx(last.idx) + 7}" y="${yy(last.t) + 4}">${fmt1(last.t)}</text>`;
+  if (last) s += fc ? `<text class="wlbl" x="${xx(last.idx)}" y="${yy(last.t) - 9}" text-anchor="middle">${fmt1(last.t)}</text>`
+    : `<text class="wlbl" x="${xx(last.idx) + 7}" y="${yy(last.t) + 4}">${fmt1(last.t)}</text>`;
   s += `<rect class="whit" x="${padL}" y="0" width="${plotW}" height="${H - padB}" fill="transparent"/>`;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.innerHTML = s;
@@ -2365,11 +2383,11 @@ function weightTip(ev) {
   const i = Math.max(0, Math.min(svg._pts.length - 1, Math.floor((x - svg._padL) / svg._slot)));
   // point le plus proche qui a une pesée ou une tendance
   let p = null;
-  for (let d = 0; d < svg._pts.length && !p; d++) p = [svg._pts[i - d], svg._pts[i + d]].find((q) => q && (q.w != null || q.t != null)) || null;
+  for (let d = 0; d < svg._pts.length && !p; d++) p = [svg._pts[i - d], svg._pts[i + d]].find((q) => q && (q.w != null || q.t != null || q.f != null)) || null;
   if (!p) return;
   cross.setAttribute("x1", svg._xx(p.idx)); cross.setAttribute("x2", svg._xx(p.idx)); cross.style.display = "";
   const dl = parseIso(p.k).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
-  tip.innerHTML = `<b>${dl}</b>${p.w != null ? `<br>pesée ${fmt1(p.w)} kg` : ""}${p.t != null ? `<br>tendance ${fmt1(p.t)} kg` : ""}`;
+  tip.innerHTML = `<b>${dl}</b>${p.w != null ? `<br>pesée ${fmt1(p.w)} kg` : ""}${p.t != null ? `<br>tendance ${fmt1(p.t)} kg` : ""}${p.f != null ? `<br>prévision ${fmt1(p.f)} kg` : ""}`;
   tip.style.left = Math.min(r.width - 60, Math.max(60, (svg._xx(p.idx) / (svg.viewBox.baseVal.width || r.width)) * r.width)) + "px";
   tip.style.top = "40px";
   tip.style.display = "block";

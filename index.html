@@ -698,11 +698,13 @@ body.flow-meal .fab{display:none!important}
     <h2>Poids</h2>
     <div class="kv"><span class="muted">Poids tendance (lissé)</span><b id="wTrend">–</b></div>
     <div class="kv"><span class="muted">Rythme (3 semaines)</span><b id="wRate">–</b></div>
+    <div class="kv" id="wFcRow" style="display:none"><span class="muted">Fin du mois (prévision)</span><b id="wFc">–</b></div>
     <div class="kv" id="wBurnRow" style="display:none"><span class="muted">Ta vraie dépense</span><b id="wBurn">–</b></div>
     <div class="chart" style="margin-top:10px"><svg id="wSvg" role="img" aria-label="Pesées et tendance du poids sur le mois"></svg><div class="tip" id="wTip"></div></div>
     <div class="legend" id="wLegend">
       <span><i class="ldot"></i>Pesée du matin</span>
       <span><i style="background:var(--accent);height:3px;vertical-align:3px"></i>Tendance (le vrai poids)</span>
+      <span id="wFcLeg" style="display:none"><i style="width:16px;height:4px;vertical-align:3px;border-radius:2px;background:repeating-linear-gradient(90deg,var(--accent) 0 4px,transparent 4px 8px);opacity:.6"></i>Prévision</span>
     </div>
     <div class="empty" id="wEmpty" style="display:none">Pas encore de pesée ce mois-ci.</div>
   </div>

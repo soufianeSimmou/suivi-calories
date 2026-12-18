@@ -274,8 +274,10 @@ button.lnk{padding:10px 0 0;font-size:15px}
 .mtoggle{width:100%;margin-top:12px;background:var(--card2);color:var(--text);font-size:15px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px;padding:13px}
 .mtoggle svg{width:16px;height:16px;transition:transform .2s;color:var(--muted)}
 .mtoggle[aria-expanded="true"] svg{transform:rotate(180deg)}
-#manual{display:none;margin-top:14px}
-#manual.on{display:block;animation:viewIn .3s ease}
+.mtoggles{display:flex;gap:8px;margin-top:12px}
+.mtoggles .mtoggle{margin-top:0;flex:1;min-width:0;font-size:14.5px;padding:13px 8px;gap:6px;white-space:nowrap}
+#manual,#quick{display:none;margin-top:14px}
+#manual.on,#quick.on{display:block;animation:viewIn .3s ease}
 .chips{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0}
 .chips button{padding:8px 13px;font-size:14px;border-radius:999px;font-weight:550}
 .chips button.on{background:var(--accent);color:var(--accent-ink);font-weight:650}
@@ -477,7 +479,7 @@ details.ings[open] summary .chev{transform:rotate(90deg)}
 #rcSaved{margin-top:2px}
 @media (prefers-reduced-motion: reduce){
   .ph.wait,.rcard.sk .rimg,.sl.now .dot{animation:none}
-  .hero.scan::after,.prog i,.flash,.view.on,#manual.on,.sc-frame::after,.sugg div.sh.ld{animation:none}
+  .hero.scan::after,.prog i,.flash,.view.on,#manual.on,#quick.on,.sc-frame::after,.sugg div.sh.ld{animation:none}
   .sheet,.sheet-bg,#ringArc{transition:none}
 }
 /* ---- jour en étapes ---- */
@@ -620,7 +622,23 @@ body.flow-meal .fab{display:none!important}
       <div class="sublabel">Mes plats <span>· touche pour ajouter</span></div>
       <div class="plats" id="platsRow"></div>
     </div>
-    <button class="mtoggle" id="manualToggle" type="button" aria-expanded="false" aria-controls="manual">Aliment par aliment <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div class="mtoggles">
+      <button class="mtoggle" id="manualToggle" type="button" aria-expanded="false" aria-controls="manual">Aliment par aliment <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+      <button class="mtoggle" id="quickToggle" type="button" aria-expanded="false" aria-controls="quick">Kcal directes <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+    </div>
+    <div id="quick">
+      <div class="field">
+        <label for="qKcal">Calories</label>
+        <input id="qKcal" inputmode="numeric" placeholder="ex : 450" autocomplete="off">
+        <div class="chips" id="qChips"><button type="button" data-k="100">100</button><button type="button" data-k="250">250</button><button type="button" data-k="500">500</button><button type="button" data-k="800">800</button></div>
+      </div>
+      <div class="field">
+        <label for="qName">Nom <span class="muted">(facultatif)</span></label>
+        <input id="qName" placeholder="ex : Sandwich du midi" autocomplete="off">
+      </div>
+      <div class="preview" id="qPreview">– kcal</div>
+      <button class="primary" id="addQuick" disabled>Ajouter</button>
+    </div>
     <div id="manual">
       <div class="field search scan-in">
         <input id="foodSearch" placeholder="Aliment, plat ou marque…" autocomplete="off" autocorrect="off">

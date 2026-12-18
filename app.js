@@ -2,7 +2,7 @@
 
 /* ---------- stockage ---------- */
 // version affichée en bas du Profil : la même que VERSION dans sw.js
-const APP_VERSION = "v19";
+const APP_VERSION = "v20";
 const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
@@ -241,7 +241,7 @@ function recentFoods(max = 8) {
   const keys = Object.keys(S.days).sort().reverse();
   for (const k of keys) {
     for (const e of [...S.days[k].foods].reverse()) {
-      if (isPlat(e)) continue; // les plats sont dans « Mes plats »
+      if (isPlat(e) || e.kc) continue; // les plats sont dans « Mes plats » ; les kcal directes n'ont pas de densité
       const key = norm(e.n);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -586,7 +586,7 @@ function renderMeal() {
   el.innerHTML = rows.map(([e, i]) => isPlat(e) ? platRow(e, i) : `
     <div class="it">
       <span class="av" style="--c:${AV[(e.n || "?").charCodeAt(0) % AV.length]}" aria-hidden="true">${esc((e.n || "?").trim().charAt(0).toUpperCase())}</span>
-      <div class="n daylink" data-edit="${i}"><div>${esc(e.n)}</div><div class="small muted">${fmt1(e.g)} g · ${fmt(e.k100)} kcal/100 g</div></div>
+      <div class="n daylink" data-edit="${i}"><div>${esc(e.n)}</div><div class="small muted">${e.kc ? "Saisie directe" : `${fmt1(e.g)} g · ${fmt(e.k100)} kcal/100 g`}</div></div>
       <div class="v">${fmt(kcalOf(e))} kcal</div>
       <button data-del="${i}" aria-label="Supprimer">✕</button>
     </div>`).join("") +
@@ -615,6 +615,11 @@ $("mealList").addEventListener("click", (ev) => {
   const ed = ev.target.closest("[data-edit]");
   if (ed) {
     const e = d.foods[+ed.dataset.edit];
+    if (e.kc) {
+      const k = num(prompt(`Nouvelles calories pour « ${e.n} » (kcal)`, String(Math.round(kcalOf(e)))));
+      if (k && k > 0 && k <= 5000) { e.g = 100; e.k100 = Math.round(k); save(); renderMeal(); renderBudget(); }
+      return;
+    }
     const v = num(prompt(`Nouvelle quantité pour « ${e.n} » (g)`, String(e.g).replace(".", ",")));
     if (v && v > 0) { e.g = v; save(); renderMeal(); renderBudget(); }
   }
@@ -1066,16 +1071,53 @@ function onBody() {
 BODY.forEach(([id]) => $(id).addEventListener("input", onBody));
 
 /* ---- ajout manuel (aliment par aliment, replié par défaut) ---- */
+// deux volets exclusifs sous les boutons : « Aliment par aliment » et « Kcal directes »
+function setPane(id, on) {
+  for (const [p, t] of [["manual", "manualToggle"], ["quick", "quickToggle"]]) {
+    const o = p === id && on;
+    $(p).classList.toggle("on", o);
+    $(t).setAttribute("aria-expanded", o);
+  }
+}
 function openManual(focus) {
-  $("manual").classList.add("on");
-  $("manualToggle").setAttribute("aria-expanded", "true");
+  setPane("manual", true);
   if (focus) { $("foodSearch").focus(); $("addCard").scrollIntoView({ block: "start", behavior: "smooth" }); }
 }
 $("manualToggle").onclick = () => {
   const on = !$("manual").classList.contains("on");
-  $("manual").classList.toggle("on", on);
-  $("manualToggle").setAttribute("aria-expanded", on);
+  setPane("manual", on);
   if (on) $("foodSearch").focus();
+};
+$("quickToggle").onclick = () => {
+  const on = !$("quick").classList.contains("on");
+  setPane("quick", on);
+  if (on) $("qKcal").focus();
+};
+/* ---- saisie directe des calories (sans aliment ni grammes) ----
+   stockée comme un aliment de 100 g à « kcal » kcal/100 g : tous les calculs restent les mêmes */
+const qKcal = () => { const k = num($("qKcal").value); return k != null && k > 0 && k <= 5000 ? Math.round(k) : null; };
+function updQuick() {
+  const k = qKcal();
+  $("qPreview").textContent = k ? `${fmt(k)} kcal` : "– kcal";
+  $("addQuick").disabled = !k;
+  $("qChips").querySelectorAll("[data-k]").forEach((b) => b.classList.toggle("on", +b.dataset.k === k));
+}
+$("qKcal").addEventListener("input", updQuick);
+$("qChips").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-k]"); if (!b) return;
+  $("qKcal").value = b.dataset.k; updQuick();
+});
+$("addQuick").onclick = () => {
+  const k = qKcal(); if (!k) return;
+  const nm = $("qName").value.trim();
+  const n = nm ? nm.charAt(0).toUpperCase() + nm.slice(1) : "Calories saisies";
+  day(cur, true).foods.push({ n, g: 100, k100: k, kc: 1, at: flowAt() || Date.now() });
+  save();
+  $("qKcal").value = ""; $("qName").value = ""; updQuick();
+  const y0 = $("addCard").getBoundingClientRect().top;
+  renderMeal(); renderBudget();
+  window.scrollBy(0, $("addCard").getBoundingClientRect().top - y0);
+  toast(`${fmt(k)} kcal ajoutées`);
 };
 let selected = null;
 function showSugg(list, title) {

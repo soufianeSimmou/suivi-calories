@@ -104,6 +104,18 @@ Carte sur **Jour** (aujourd'hui) : note ta nuit (« endormi à », « réveillé
 - « Ce repas : X » est proposé comme budget dans la Prédiction et les Recettes.
 - Données : `days[jour].sleep = { bed, wake }` (HH:MM), `sched = { n }`.
 
+## Nutriments et eau du corps
+
+- **Nutriments** : protéines, glucides, sucres, lipides, saturés, fibres et sel de chaque aliment. Source, dans l'ordre : étiquette lue
+  par l'IA, Open Food Facts, estimation de l'IA (jetée si elle ne colle pas aux kcal), table `nutri.js` d'après le nom, sinon repas moyen.
+  Gardés dans `nu` = `[P, G, sucres, L, saturés, fibres, sel]` pour 100 g. Les anciens repas sont calculés aussi (par leur nom).
+- **Eau** (`corps.js`) : modèle de K. Hall (Lancet 2011) — sel et glucides des jours précédents, comparés à tes habitudes (28 jours).
+  Un coefficient personnel est appris sur tes pesées. Elles ne sont corrigées de l'eau (tendance, rythme, vraie dépense)
+  que si la correction les rend vraiment plus régulières (≥ 10 écarts).
+- **Poids expliqué** (après la pesée, Jour, Mois) : écart = graisse (kcal ÷ 7 700) + eau du sel + eau des glucides + reste (digestion, boisson).
+- **Avant de manger** : un plat salé ou riche en glucides annonce la hausse d'eau attendue le lendemain ; le bilan du soir donne le
+  poids attendu demain matin. Ce sont des estimations.
+
 ## Suivi du corps
 
 - **Pesée du matin** : tant que tu ne t'es pas pesé, une carte en haut de « Jour » la demande (après les toilettes, avant de boire/manger).

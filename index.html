@@ -89,6 +89,42 @@ b small,.kc small{font-size:.62em;font-weight:600;color:var(--muted);letter-spac
 .minis{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px}
 .minis span{font-size:13px;color:var(--muted);background:var(--card2);border-radius:99px;padding:6px 12px;font-variant-numeric:tabular-nums}
 .minis b{color:var(--text);font-weight:650}
+/* ---- nutriments, poids expliqué ---- */
+.mbar{display:flex;gap:3px;height:10px;margin:4px 0 0}
+.mbar i{display:block;min-width:4px;border-radius:99px}
+.stats.nst{margin-top:14px}
+.stats.nst b small{font-size:14px;font-weight:600;color:var(--muted)}
+.stats.nst em{display:block;font-style:normal;font-size:12px;color:var(--muted);margin-top:1px}
+.nls{margin-top:16px;padding-top:6px;border-top:1px solid var(--line)}
+.nl{display:grid;grid-template-columns:96px 1fr 104px;align-items:center;gap:10px;padding:7px 0;font-size:14.5px}
+.nl b{text-align:right;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.nl b small{font-weight:500;font-size:12px;color:var(--muted)}
+.nb{height:6px;border-radius:99px;background:var(--card2);overflow:hidden}
+.nb i{display:block;height:100%;border-radius:99px}
+.why-t{font-size:20px;font-weight:700;letter-spacing:-.02em;line-height:1.2;margin:0 0 8px}
+.why{margin:4px 0 2px}
+.wr{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) 72px;align-items:center;gap:10px;padding:8px 0}
+.wn b{display:block;font-size:15px;font-weight:600;line-height:1.2}
+.wn small{display:block;font-size:12px;line-height:1.25;color:var(--muted)}
+.wb{position:relative;height:18px}
+.wb::before{content:"";position:absolute;left:50%;top:-6px;bottom:-6px;width:1px;background:var(--line)}
+.wb i{position:absolute;top:4px;height:10px;border-radius:4px}
+.wv{text-align:right;font-family:var(--round);font-size:15.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.why-s{margin-top:16px}
+.tmr{display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:2px 12px;margin-top:14px;padding-top:13px;border-top:1px solid var(--line)}
+.tmr b{font-family:var(--round);font-size:20px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.focus .tmr{margin:0 0 18px;padding-bottom:13px;border-bottom:1px solid var(--line)}
+.tmr small{grid-column:1/-1;font-size:12.5px;color:var(--muted);line-height:1.4}
+.pre-nu{text-align:center;font-size:13px;color:var(--muted);margin:-4px 0 12px;font-variant-numeric:tabular-nums}
+.pre-nu:empty,.rv-nu:empty,.dbnu:empty{display:none}
+.rv-nu{font-size:13px;font-variant-numeric:tabular-nums}
+.ing-nu{font-size:12.5px;color:var(--muted);padding:8px 0 2px;font-variant-numeric:tabular-nums}
+.lab-nu{margin:2px 0 14px}
+.lab-nu summary{cursor:pointer;color:var(--blue);font-size:15px;font-weight:600;padding:6px 2px}
+.lab-nu summary small{color:var(--muted);font-weight:500;font-size:12.5px}
+.lab-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}
+.lab-grid label{font-size:12.5px;color:var(--muted)}
+.lab-grid input{margin-top:4px}
 .kv{display:flex;justify-content:space-between;gap:12px;padding:9px 0;font-variant-numeric:tabular-nums;border-bottom:1px solid var(--line)}
 .kv:last-of-type{border-bottom:0}
 .kv b{font-weight:650;text-align:right}
@@ -597,6 +633,8 @@ body.flow-meal .fab{display:none!important}
     <div class="small muted" id="carryDetail" style="display:none"></div>
   </div>
 
+  <div class="card" id="nutCard" style="display:none"></div>
+  <div class="card" id="whyCard" style="display:none"></div>
   <div class="card" id="planCard" style="display:none"></div>
 
   <div class="card" id="mealCard">
@@ -657,6 +695,7 @@ body.flow-meal .fab{display:none!important}
         <div class="chips" id="portionChips"></div>
       </div>
       <div class="preview" id="preview">– kcal</div>
+      <div class="pre-nu" id="previewNu"></div>
       <button class="primary" id="addFood" disabled>Ajouter</button>
     </div>
   </div>
@@ -725,6 +764,11 @@ body.flow-meal .fab{display:none!important}
       <span id="wFcLeg" style="display:none"><i style="width:16px;height:4px;vertical-align:3px;border-radius:2px;background:repeating-linear-gradient(90deg,var(--accent) 0 4px,transparent 4px 8px);opacity:.6"></i>Prévision</span>
     </div>
     <div class="empty" id="wEmpty" style="display:none">Pas encore de pesée ce mois-ci.</div>
+    <div id="mWhy"></div>
+  </div>
+  <div class="card" id="mNutCard" style="display:none">
+    <h2>Nutriments <span class="h2sub">· moyenne par jour</span></h2>
+    <div id="mNut"></div>
   </div>
   <div class="card" id="bCard" style="display:none">
     <h2>Corps</h2>
@@ -776,6 +820,18 @@ body.flow-meal .fab{display:none!important}
       <div class="field"><label for="cfKcal">kcal pour 100 g</label><input id="cfKcal" inputmode="decimal" placeholder="ex : 380"></div>
       <div class="field"><label for="cfPortion">1 portion (g)</label><input id="cfPortion" inputmode="decimal" placeholder="facultatif"></div>
     </div>
+    <details class="lab-nu">
+      <summary>Tableau de l'étiquette <small>facultatif, pour 100 g</small></summary>
+      <div class="lab-grid">
+        <label>Protéines<input id="cfP" inputmode="decimal" placeholder="g"></label>
+        <label>Glucides<input id="cfG" inputmode="decimal" placeholder="g"></label>
+        <label>dont sucres<input id="cfSu" inputmode="decimal" placeholder="g"></label>
+        <label>Lipides<input id="cfL" inputmode="decimal" placeholder="g"></label>
+        <label>dont saturés<input id="cfSa" inputmode="decimal" placeholder="g"></label>
+        <label>Fibres<input id="cfF" inputmode="decimal" placeholder="g"></label>
+        <label>Sel<input id="cfSel" inputmode="decimal" placeholder="g"></label>
+      </div>
+    </details>
     <button class="primary" id="cfAdd">Enregistrer l'aliment</button>
   </div>
   <div class="card">
@@ -816,6 +872,7 @@ body.flow-meal .fab{display:none!important}
     <div class="kv"><span class="muted">Limite max / jour</span><b id="cLimit">–</b></div>
     <div class="status" id="cWarn" style="display:none"></div>
     <p class="help">Formule Mifflin-St Jeor. 1 kg de graisse ≈ 7 700 kcal. Pas : ≈ 0,0005 kcal × poids par pas au-delà de 3 000. Sport : MET musculation 5, cardio 7, HIIT 9. Ce sont des estimations.</p>
+    <p class="help">Eau du corps : le sel et les glucides des jours précédents font retenir (ou rendre) de l'eau, d'après le modèle de K. Hall (Lancet, 2011), réglé peu à peu sur tes pesées. Repères par jour : sel 5 g, fibres 30 g, sucres 100 g (OMS, Anses).</p>
   </div>
   <div class="card" id="burnCard">
     <h2>Ma vraie dépense</h2>
@@ -864,6 +921,8 @@ body.flow-meal .fab{display:none!important}
 </div>
 
 <script src="foods.js"></script>
+<script src="nutri.js"></script>
+<script src="corps.js"></script>
 <script src="ai.js"></script>
 <script src="app.js"></script>
 </body>

@@ -1,6 +1,6 @@
 // Cache hors-ligne. Change VERSION à chaque mise à jour du code pour forcer le rafraîchissement.
-const VERSION = "v20";
-const FILES = ["./", "./index.html", "./app.js", "./foods.js", "./ai.js", "./manifest.webmanifest",
+const VERSION = "v21";
+const FILES = ["./", "./index.html", "./app.js", "./foods.js", "./nutri.js", "./corps.js", "./ai.js", "./manifest.webmanifest",
   "./icons/icon-180.png", "./icons/icon-192.png", "./icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {

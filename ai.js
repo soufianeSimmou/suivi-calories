@@ -30,7 +30,7 @@
   // effort "none" : ~1,5 s et ~270 tokens de sortie par photo. L'offre gratuite Groq limite la SORTIE à
   // 1 000 tokens/minute (OTPM) : avec "low" (~1 000 tokens dont ~700 de réflexion) une 2e analyse dans la
   // minute serait refusée. Le champ "analyse" du JSON sert de courte réflexion à la place.
-  const CFG = { geminiEffort: "high", geminiTokens: 24000, effort: "none", maxTokensNone: 640, maxTokens: 2500, recipeTokens: 4000, retryWaitMax: 25, timeoutMs: 150000, testTimeoutMs: 15000 };
+  const CFG = { geminiEffort: "high", geminiTokens: 24000, effort: "none", maxTokensNone: 950, maxTokens: 2500, recipeTokens: 4000, retryWaitMax: 25, timeoutMs: 150000, testTimeoutMs: 15000 };
 
   /* ---------- petits utilitaires ---------- */
   const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
@@ -281,9 +281,10 @@
           type: "object",
           properties: {
             n: { type: "string" }, g: { type: "number" }, k100: { type: "number" },
+            prot: { type: "number" }, gluc: { type: "number" }, sucres: { type: "number" }, lip: { type: "number" }, sat: { type: "number" }, fib: { type: "number" }, sel: { type: "number" },
             brand: { type: "string" }, ean: { type: "string" }, src: { type: "string", enum: ["etiquette", "estimation"] },
           },
-          required: ["n", "g", "k100", "brand", "ean", "src"],
+          required: ["n", "g", "k100", "prot", "gluc", "sucres", "lip", "sat", "fib", "sel", "brand", "ean", "src"],
           additionalProperties: false,
         },
       },
@@ -311,7 +312,7 @@
       // sans réflexion : réponse courte et stable ; avec : 0,6 (Groq déconseille < 0,5 en mode réflexion)
       b.temperature = f.effort === "none" ? 0.3 : 0.6;
       // Groq réserve ~max_completion_tokens sur la limite de sortie par minute (1 000 en gratuit) :
-      // 640 laisse passer 2 analyses d'affilée (sortie réelle : 190–300 tokens)
+      // 950 reste dessous (sortie réelle avec les nutriments : 300–600 tokens)
       b.max_completion_tokens = f.maxTok || (f.effort === "none" ? CFG.maxTokensNone : CFG.maxTokens);
       if (f.temp != null) b.temperature = f.temp;
     }
@@ -449,12 +450,19 @@
       return null; // Open Food Facts indisponible : on garde l'estimation de l'IA
     } finally { dl.done(); }
   }
+  // tableau nutritionnel du produit (null si les protéines, glucides, lipides ou le sel manquent)
+  function offNutr(p, k) {
+    const u = (p && p.nutriments) || {}, f = (x) => { const v = u[x + "_100g"]; return v == null || v === "" ? NaN : toNum(v); };
+    const salt = f("salt"), v = [f("proteins"), f("carbohydrates"), f("sugars"), f("fat"), f("saturated-fat"), f("fiber"), Number.isFinite(salt) ? salt : f("sodium") * 2.5];
+    if (![0, 1, 3, 6].every((i) => Number.isFinite(v[i]))) return null;
+    return nuOk(v.map((x) => (Number.isFinite(x) ? x : 0)), k);
+  }
   async function offLookup(it, signal) {
     if (it.ean) {
       const j = await getJson(`https://world.openfoodfacts.org/api/v2/product/${it.ean}.json?fields=${OFF_FIELDS}`, signal, 7000);
       const p = j && j.status === 1 && j.product;
       const k = p && offKcal(p);
-      if (k) return { k100: k, ref: clip(`${offName(p) || it.n} · ${offBrands(p).split(",")[0]}`.replace(/ · $/, ""), 60) };
+      if (k) return { k100: k, nu: offNutr(p, k), ref: clip(`${offName(p) || it.n} · ${offBrands(p).split(",")[0]}`.replace(/ · $/, ""), 60) };
     }
     if (!it.brand) return null;
     const bw = words(it.brand);
@@ -471,7 +479,7 @@
         if (!k) continue;
         const pb = normTxt(offBrands(p)), pn = normTxt(`${offName(p)} ${p.product_name || ""}`);
         if (bw.every((w) => pb.includes(w)) && nw.every((w) => pn.includes(w)))
-          return { k100: k, ref: clip(`${offName(p)} · ${offBrands(p).split(",")[0]}`, 60) };
+          return { k100: k, nu: offNutr(p, k), ref: clip(`${offName(p)} · ${offBrands(p).split(",")[0]}`, 60) };
       }
     }
     return null;
@@ -485,7 +493,7 @@
   function offItem(p) {
     const k = offKcal(p), n = offName(p);
     if (!k || !n) return null;
-    return { n, brand: brandOf(p), k, serving: grams(p.serving_quantity), pack: grams(p.product_quantity), ean: String(p.code || ""), scans: Number(p.unique_scans_n) || 0 };
+    return { n, brand: brandOf(p), k, nu: offNutr(p, k), serving: grams(p.serving_quantity), pack: grams(p.product_quantity), ean: String(p.code || ""), scans: Number(p.unique_scans_n) || 0 };
   }
   // produits de marque correspondant à une recherche : les plus scannés d'abord, doublons fusionnés
   async function offSearch(q, signal) {
@@ -559,6 +567,7 @@ Réponds en JSON : {"trouve": true, "k100": 0, "source": "nom du site", "preuve"
     await Promise.all(todo.map(async (it) => {
       const r = await offLookup(it, signal);
       if (!r) return;
+      if (r.nu) it.nu = r.nu; else nuRescale(it, r.k100);
       it.k100 = r.k100; it.src = "off"; it.ref = r.ref;
       found.push(it.n);
     }));
@@ -573,6 +582,7 @@ Réponds en JSON : {"trouve": true, "k100": 0, "source": "nom du site", "preuve"
         await Promise.all(cand.map(async (it) => {
           const r = await webLookup(it, web.gkey, signal);
           if (!r) return;
+          nuRescale(it, r.k100);
           it.k100 = r.k100; it.src = "web"; it.ref = r.source;
           webFound.push(it.n);
         }));
@@ -590,6 +600,28 @@ Réponds en JSON : {"trouve": true, "k100": 0, "source": "nom du site", "preuve"
     return res;
   }
 
+  // nutriments pour 100 g : [protéines, glucides, sucres, lipides, saturés, fibres, sel] (même ordre que NU dans corps.js)
+  const NU_KEYS = [["prot", "proteines"], ["gluc", "glucides"], ["sucres"], ["lip", "lipides"], ["sat", "satures"], ["fib", "fibres"], ["sel", "salt"]];
+  // null si les grammes ne collent pas aux calories : l'app prend alors ses propres valeurs, d'après le nom
+  function nuOk(v, k) {
+    if (!v.every((x) => Number.isFinite(x) && x >= 0 && x <= 100) || v[0] + v[1] + v[3] > 108) return null;
+    const est = v[0] * 4 + v[1] * 4 + v[3] * 9 + v[5] * 2;
+    if (est > k * 1.35 + 25 || est < k * 0.6 - 25) return null;
+    v[2] = Math.min(v[2], v[1]); v[4] = Math.min(v[4], v[3]);
+    return v.map((x, i) => (i === 6 ? Math.round(x * 100) / 100 : Math.round(x * 10) / 10));
+  }
+  function nuOf(it, k) {
+    const v = NU_KEYS.map((ks) => toNum(pick(it, ks)));
+    if (![0, 1, 3, 6].every((i) => Number.isFinite(v[i]))) return null;
+    return nuOk(v.map((x) => (Number.isFinite(x) ? x : 0)), k);
+  }
+  // les calories ont été corrigées (Open Food Facts, internet) : les macros suivent, le sel non
+  function nuRescale(it, k) {
+    if (!it.nu || !(it.k100 > 0)) return;
+    const r = k / it.k100;
+    it.nu = nuOk(it.nu.map((x, i) => (i === 6 ? x : x * r)), k);
+    if (!it.nu) delete it.nu;
+  }
   // maxG : poids max d'un aliment (prédiction : le plat entier, ex. un grand moule de lasagnes)
   function sanitize(o, kind, maxG) {
     maxG = maxG || 3000;
@@ -616,7 +648,8 @@ Réponds en JSON : {"trouve": true, "k100": 0, "source": "nom du site", "preuve"
       // doublon (même nom, même densité) -> on additionne
       const same = items.find((x) => normTxt(x.n) === normTxt(n) && Math.abs(x.k100 - k) <= Math.max(5, k * 0.05));
       if (same) { same.g = Math.round((same.g + g) * 10) / 10; continue; }
-      const row = { n, g, k100: k };
+      const row = { n, g, k100: k }, nu = nuOf(it, k);
+      if (nu) row.nu = nu;
       // produit emballé : marque / code-barres lus sur la photo, kcal lues sur l'étiquette
       const brand = clip(pick(it, ["brand", "marque"]), 30);
       const ean = String(pick(it, ["ean", "barcode", "code"]) || "").replace(/\D/g, "");
@@ -638,7 +671,9 @@ Réponds en JSON : {"trouve": true, "k100": 0, "source": "nom du site", "preuve"
       const g = rest.reduce((s, x) => s + x.g, 0);
       const k = Math.round(rest.reduce((s, x) => s + kc(x), 0) / g);
       items = items.filter((x) => keep.has(x));
-      if (g < maxG) items.push({ n: "Autres éléments", g: Math.round(g * 10) / 10, k100: k });
+      const other = { n: "Autres éléments", g: Math.round(g * 10) / 10, k100: k };
+      if (rest.every((x) => x.nu)) other.nu = NU_KEYS.map((_, i) => Math.round(rest.reduce((s, x) => s + x.g * x.nu[i], 0) / g * 100) / 100);
+      if (g < maxG) items.push(other);
     }
     const kcal = Math.round(items.reduce((s, x) => s + (x.g * x.k100) / 100, 0));
     let name = cap(clip(pick(o, ["name", "nom", "plat", "dish"]), 60));
@@ -670,10 +705,10 @@ Réponds en JSON : {"trouve": true, "k100": 0, "source": "nom du site", "preuve"
   }
 
   /* ---------- prompts (français) ---------- */
-  const SHAPE = '{"analyse": "…", "food": true, "balance": 0, "name": "Poulet curry et riz", "items": [{"n": "Riz blanc cuit", "g": 200, "k100": 130, "brand": "", "ean": "", "src": "estimation"}, {"n": "Skyr nature", "g": 140, "k100": 57, "brand": "Danone", "ean": "", "src": "etiquette"}], "confidence": "moyenne", "note": "…"}';
+  const SHAPE = '{"analyse": "…", "food": true, "balance": 0, "name": "Poulet curry et riz", "items": [{"n": "Riz blanc cuit", "g": 200, "k100": 130, "prot": 2.7, "gluc": 28, "sucres": 0.1, "lip": 0.3, "sat": 0.1, "fib": 0.4, "sel": 0.01, "brand": "", "ean": "", "src": "estimation"}, {"n": "Skyr nature", "g": 140, "k100": 57, "prot": 10, "gluc": 4, "sucres": 4, "lip": 0.2, "sat": 0.1, "fib": 0, "sel": 0.1, "brand": "Danone", "ean": "", "src": "etiquette"}], "confidence": "moyenne", "note": "…"}';
   const PACK = `- PRODUITS EMBALLÉS (paquet, pot, boîte, canette, barquette, sachet, étiquette visible) : LIS tout le texte imprimé.
   · "n" = nom du produit tel qu'écrit (ex. « Skyr nature », « Lasagnes bolognaise »), "brand" = la marque lue (ex. « Danone », « Picard »), sinon "".
-  · Tableau nutritionnel lisible : "k100" = la valeur « Énergie … kcal » de la colonne « pour 100 g » / « pour 100 ml » / « per 100 g » EXACTEMENT telle qu'imprimée, et "src": "etiquette". Ne prends PAS la colonne « par portion » / « par part » / « % AR », ni la valeur en kJ (kJ ÷ 4,184 = kcal, seulement si les kcal manquent). Si seule la portion est donnée : k100 = kcal de la portion × 100 ÷ poids de la portion. Sinon "src": "estimation".
+  · Tableau nutritionnel lisible : "k100" = la valeur « Énergie … kcal » de la colonne « pour 100 g » / « pour 100 ml » / « per 100 g » EXACTEMENT telle qu'imprimée, et "src": "etiquette". Recopie aussi toute la colonne pour 100 g : protéines, glucides, dont sucres, matières grasses (lip), dont acides gras saturés (sat), fibres, sel. Ne prends PAS la colonne « par portion » / « par part » / « % AR », ni la valeur en kJ (kJ ÷ 4,184 = kcal, seulement si les kcal manquent). Si seule la portion est donnée : k100 = kcal de la portion × 100 ÷ poids de la portion. Sinon "src": "estimation".
   · Vérifie ta lecture : k100 doit être cohérent avec le type de produit (biscuits 450-520, chips 500-550, chocolat 520-560, céréales 370-450, yaourt 50-130, soda 40-45, plat cuisiné 100-200). Une étiquette lue prime toujours sur tes repères.
   · Poids : écran de balance visible ⇒ "g" = le poids de la balance. Sinon poids net imprimé (ex. « 300 g », « 33 cl ») si l'emballage est mangé en entier (1 cl ≈ 10 g), ou nombre de portions/pièces mangées × poids de la portion indiqué sur l'emballage (ex. « 1 biscuit = 12,5 g »), sauf précision contraire de l'utilisateur.
   · "ean" = les chiffres du code-barres SEULEMENT s'ils sont tous lisibles avec certitude, sinon "".
@@ -681,6 +716,7 @@ Réponds en JSON : {"trouve": true, "k100": 0, "source": "nom du site", "preuve"
   const RULES = `Règles :
 - "g" : poids en grammes de ce qui est réellement mangé, CUIT / tel que servi (sans os, noyaux, coquille ni emballage).
 - "k100" : kcal pour 100 g de l'aliment tel que servi, valeurs moyennes de la table Ciqual (Anses). Repères : riz blanc cuit 130, pâtes cuites 140, pomme de terre vapeur 85, frites 290, pain 270, blanc de poulet cuit 165, steak haché 15 % cuit 230, saumon cuit 200, œuf 145, légumes verts cuits 25 à 35, huile 900, beurre 745, mayonnaise 680, crème fraîche 300, emmental râpé 380, sucre 400.
+- Nutriments pour 100 g de l'aliment tel que servi, en grammes : "prot" protéines, "gluc" glucides, "sucres" (dont sucres), "lip" lipides, "sat" (dont saturés), "fib" fibres, "sel" sel (= sodium × 2,5). Ils doivent coller aux kcal (4 × prot + 4 × gluc + 9 × lip ≈ k100). Compte le SEL avec soin, assaisonnement et cuisson compris : il sert à prévoir la rétention d'eau. Repères de sel : pizza 1,3 ; pain 1,2 ; fromage 1,6 ; jambon 1,9 ; charcuterie sèche 4 ; frites salées 0,7 ; burger, kebab, tacos 1,2 à 1,5 ; plat cuisiné 0,8 ; sauce soja 15 ; ketchup, mayonnaise 1,5 à 2,5 ; viande nature 0,2 (assaisonnée 0,8) ; pâtes ou riz cuits dans l'eau salée 0,3 ; fruits, légumes nature 0.
 - Plats composés courants : chiffre-les en UNE ligne avec ces k100 moyens plutôt que de les décomposer : pizza margherita 240, reine 220, 4 fromages 275, chorizo/pepperoni 265, savoyarde 260, végétarienne 200, surgelée 235 ; kebab sandwich 230 (≈ 400 g) ; tacos français 240 (M ≈ 450 g) ; burger de restaurant 250 (≈ 300 g) ; lasagnes 150 ; quiche 270 ; croque-monsieur 250 ; sushi/maki 150 (≈ 25 g la pièce).
 - Enseignes : nomme le produit exact s'il est reconnaissable (« Big Mac », « Chicken McNuggets », « Whopper ») avec "brand" = l'enseigne. Repères : Big Mac 230 (219 g), cheeseburger 255 (118 g), 6 nuggets 245 (100 g), frites moyennes 300 (114 g), Whopper 220 (290 g).
 - Calories cachées : ajoute une ligne séparée « Huile (cuisson) » ou « Beurre (cuisson) » dès qu'un aliment est poêlé, sauté, rôti, grillé à la poêle, mijoté ou brillant de gras (souvent 5 à 15 g pour une portion), et une ligne pour toute sauce, vinaigrette, fromage râpé ou garniture probable. Exception : un aliment frit ou pané-frit a déjà sa friture dans son k100 (ex. frites 290, poulet frit 250) : ne la compte pas deux fois.

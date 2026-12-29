@@ -2,7 +2,7 @@
 
 /* ---------- stockage ---------- */
 // version affichée en bas du Profil : la même que VERSION dans sw.js
-const APP_VERSION = "v21";
+const APP_VERSION = "v22";
 const KEY = "suivi-calories-v1";
 const isPlat = (e) => !!e && e.type === "plat";
 // miniature : uniquement une data URL d'image (jamais une URL distante, jamais du HTML)
@@ -59,6 +59,7 @@ let S = load();
 let carryCache = {}; // report des dépassements, recalculé après chaque modification
 function save() {
   carryCache = {};
+  if (typeof rpBientot === "function") rpBientot(); // rappels.js : la suite des rappels a pu changer
   try { localStorage.setItem(KEY, JSON.stringify(S)); return true; }
   catch (e) { toast("Mémoire pleine : exporte tes données (Profil)"); return false; }
 }
@@ -2544,6 +2545,7 @@ function renderProfile() {
   $("pAct").value = String(p.act); set("pLoss", p.loss); set("pGoal", p.goal); $("pEatBack").checked = !!p.eatBack;
   $("pCarry").checked = p.carry !== false; // activé par défaut
   renderCalc(); renderBurn(); renderAi(); renderStore();
+  if (typeof renderRappels === "function") renderRappels(); // rappels.js, chargé après
 }
 /* ---- Profil : ma vraie dépense (recalage sur les pesées + repas notés) ---- */
 function renderBurn() {

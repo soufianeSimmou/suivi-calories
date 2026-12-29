@@ -116,6 +116,14 @@ Carte sur **Jour** (aujourd'hui) : note ta nuit (« endormi à », « réveillé
 - **Avant de manger** : un plat salé ou riche en glucides annonce la hausse d'eau attendue le lendemain ; le bilan du soir donne le
   poids attendu demain matin. Ce sont des estimations.
 
+## Rappels (notifications)
+
+Profil → **Rappels** : repas, pesée du matin, bilan du soir (`rappels.js`). Il faut iOS 16.4 ou plus et l'app ouverte depuis l'écran d'accueil.
+- Le téléphone calcule les rappels des 7 prochains jours (heures et kcal de « Quand manger ») et les envoie au serveur
+  (dépôt `hey-claude-relais`, `/notif/calories`), qui les fait partir à l'heure. La liste est renvoyée à chaque ouverture et à chaque
+  modification : un repas noté, une pesée faite ou un objectif atteint n'est plus rappelé.
+- Le serveur ne reçoit que l'heure et le texte des rappels, gardés en mémoire. S'il redémarre, rouvrir l'app suffit.
+
 ## Suivi du corps
 
 - **Pesée du matin** : tant que tu ne t'es pas pesé, une carte en haut de « Jour » la demande (après les toilettes, avant de boire/manger).

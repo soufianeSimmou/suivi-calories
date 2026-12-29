@@ -239,6 +239,7 @@ b small,.kc small{font-size:.62em;font-weight:600;color:var(--muted);letter-spac
 .toggle input:checked{background:var(--accent)}
 .toggle input::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;transition:.25s cubic-bezier(.2,.8,.2,1);box-shadow:0 3px 8px rgba(0,0,0,.18)}
 .toggle input:checked::after{left:22px}
+.toggle input:disabled{opacity:.4}
 
 /* barre d'onglets */
 nav{position:fixed;left:0;right:0;bottom:0;background:color-mix(in srgb,var(--card) 78%,transparent);
@@ -864,6 +865,13 @@ body.flow-meal .fab{display:none!important}
     <div class="toggle" style="border-bottom:0"><span>Reporter mes écarts<small>Trop mangé : retiré des jours suivants du mois. Pas assez : rendu aux jours suivants.</small></span><input type="checkbox" id="pCarry" aria-label="Reporter mes écarts"></div>
     <button class="primary" id="saveProfile" style="margin-top:8px">Enregistrer</button>
   </div>
+  <div class="sect">Rappels</div>
+  <div class="card" id="rpCard">
+    <div class="toggle"><span>Repas<small>À l'heure prévue, avec les calories du repas.</small></span><input type="checkbox" id="rpRepas" aria-label="Me rappeler les repas"></div>
+    <div class="toggle"><span>Pesée du matin<small>Juste après ton réveil, si ton poids n'est pas noté.</small></span><input type="checkbox" id="rpPesee" aria-label="Me rappeler la pesée du matin"></div>
+    <div class="toggle" style="border-bottom:0"><span>Bilan du soir<small>Vers 21 h : tes pas, ton sport et ce qu'il te reste.</small></span><input type="checkbox" id="rpSoir" aria-label="Me rappeler le bilan du soir"></div>
+    <div class="status" id="rpInfo" aria-live="polite" style="margin-top:4px"></div>
+  </div>
   <div class="card" id="calcCard">
     <h2>Mes calculs</h2>
     <div class="kv"><span class="muted">Métabolisme de base</span><b id="cBmr">–</b></div>
@@ -925,5 +933,6 @@ body.flow-meal .fab{display:none!important}
 <script src="corps.js"></script>
 <script src="ai.js"></script>
 <script src="app.js"></script>
+<script src="rappels.js"></script>
 </body>
 </html>
